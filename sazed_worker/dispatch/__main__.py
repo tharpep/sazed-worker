@@ -13,6 +13,7 @@ from sazed_worker.dispatch import (
     preflight,
     profiles,
     session,
+    submit,
     unattended,
 )
 from sazed_worker.dispatch import plan as plans
@@ -219,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--no-pr", action="store_true", help="push only")
     command("sync", "post the plan and every board row to Sazed")
     command("clean", "remove the plan's worktrees and task branches")
+    sent = sub.add_parser("submit", help="send a plan to Sazed as a job Pryce must approve")
+    submit.add_arguments(sent)
+    sent.set_defaults(func=submit.submit)
     args = parser.parse_args(argv)
     if "DISPATCH_SAZED_URL" in os.environ:
         # Stripped once here, so the preflight, profiles, MCP and the mirror read the same value.
