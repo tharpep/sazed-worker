@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from sazed_worker.dispatch import integrate, mcp, pr_export, profiles, unattended
+from sazed_worker.dispatch import integrate, mcp, pr_export, preflight, profiles, unattended
 from sazed_worker.dispatch import plan as plans
 from sazed_worker.dispatch.board import Board
 from sazed_worker.dispatch.mirror import Mirror
@@ -38,12 +38,22 @@ SHARED_UMASK = 0o022
 
 def _load(args: argparse.Namespace, resolves: bool = True) -> tuple[plans.Plan, dict]:
     if resolves:
-        profiles.load(args.unattended)
+        profiles.load(args.unattended, getattr(args, "offline", False))
         mcp.load(args.unattended)
     loaded = plans.load(Path(args.plan))
     config = plans.load_config(Path(args.config) if args.config else None)
     config["unattended"] = args.unattended
     return loaded, config
+
+
+def _preflight(args: argparse.Namespace, loaded: plans.Plan, config: dict) -> list[str]:
+    """Print the preflight's warnings and return its refusals; an unattended run has its own."""
+    if config["unattended"]:
+        return []
+    refusals, warnings = preflight.check(loaded, config, args.offline, profiles.current()[1])
+    for warning in warnings:
+        print(f"dispatch: {warning}", file=sys.stderr)
+    return refusals
 
 
 def _validate(args: argparse.Namespace) -> int:
@@ -55,7 +65,7 @@ def _validate(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError) as e:
         print(f"can't read the plan: {e}")
         return 2
-    problems = plans.validate(loaded, config)
+    problems = [*_preflight(args, loaded, config), *plans.validate(loaded, config)]
     if problems:
         print("\n".join(f"- {p}" for p in problems))
         return 1
@@ -115,6 +125,10 @@ def _act(args: argparse.Namespace) -> int:
             for row in integrate.land(plan, ws, board, config):
                 print(json.dumps(row))
         elif args.command == "go":
+            refusals = _preflight(args, plan, config)
+            if refusals:
+                print("\n".join(f"refused: {r}" for r in refusals))
+                return 1
             print(
                 json.dumps(
                     integrate.go(plan, ws, board, args.base, config, args.parallel), indent=2
@@ -184,13 +198,20 @@ def main(argv: list[str] | None = None) -> int:
         return p
 
     sub.add_parser("profiles", help="list the resolved agent profiles").set_defaults(func=_profiles)
-    command("validate", "check a plan before anything runs", _validate)
+    offline = {
+        "action": "store_true",
+        "help": "ignore DISPATCH_SAZED_URL: profiles come from the cache and rows stay in the "
+        "local board until sync",
+    }
+    command("validate", "check a plan before anything runs", _validate).add_argument(
+        "--offline", **offline
+    )
     command("init", "open integ/<plan> and commit the interface files")
     command("run", "run tasks whose dependencies landed").add_argument("--task", nargs="*")
     command("land", "land done tasks in dependency order")
-    command("go", "run, land and repeat until nothing moves").add_argument(
-        "--parallel", type=int, default=3
-    )
+    go = command("go", "run, land and repeat until nothing moves")
+    go.add_argument("--parallel", type=int, default=3)
+    go.add_argument("--offline", **offline)
     command("board", "show each task's latest row")
     exp = command("export", "open one draft PR of integ/<plan>")
     exp.add_argument("--title")
@@ -199,6 +220,13 @@ def main(argv: list[str] | None = None) -> int:
     command("sync", "post the plan and every board row to Sazed")
     command("clean", "remove the plan's worktrees and task branches")
     args = parser.parse_args(argv)
+    if "DISPATCH_SAZED_URL" in os.environ:
+        # Stripped once here, so the preflight, profiles, MCP and the mirror read the same value.
+        os.environ["DISPATCH_SAZED_URL"] = os.environ["DISPATCH_SAZED_URL"].strip()
+    if getattr(args, "offline", False):
+        # Profiles, the MCP registry and the mirror all read this variable: without it they use
+        # their caches and the local board, so nothing reaches Sazed until sync.
+        os.environ.pop("DISPATCH_SAZED_URL", None)
     return args.func(args)
 
 

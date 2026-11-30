@@ -8,8 +8,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from sazed_worker.dispatch import integrate
+from sazed_worker.dispatch import integrate, preflight
 from sazed_worker.dispatch.__main__ import main
 from sazed_worker.dispatch.board import Board
 from sazed_worker.dispatch.plan import Plan, Task
@@ -298,8 +299,9 @@ class Engine(unittest.TestCase):
             )
         )
         out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(main(["go", str(plan_file), "--repo", str(self.repo)]), 0)
+        go = ["go", str(plan_file), "--repo", str(self.repo), "--offline"]
+        with redirect_stdout(out), mock.patch.object(preflight, "CHECKOUT", self.tmp):
+            self.assertEqual(main(go), 0)
             self.assertEqual(main(["board", str(plan_file), "--repo", str(self.repo)]), 0)
         self.assertIn('"api": "landed"', out.getvalue())
         self.assertRegex(out.getvalue(), r"api\s+landed")
