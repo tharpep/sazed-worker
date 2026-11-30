@@ -200,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("profiles", help="list the resolved agent profiles").set_defaults(func=_profiles)
     offline = {
         "action": "store_true",
-        "help": "start without DISPATCH_SAZED_URL: rows stay in the local board until sync",
+        "help": "ignore DISPATCH_SAZED_URL: profiles come from the cache and rows stay in the "
+        "local board until sync",
     }
     command("validate", "check a plan before anything runs", _validate).add_argument(
         "--offline", **offline
@@ -219,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     command("sync", "post the plan and every board row to Sazed")
     command("clean", "remove the plan's worktrees and task branches")
     args = parser.parse_args(argv)
+    if getattr(args, "offline", False):
+        # Profiles, the MCP registry and the mirror all read this variable: without it they use
+        # their caches and the local board, so nothing reaches Sazed until sync.
+        os.environ.pop("DISPATCH_SAZED_URL", None)
     return args.func(args)
 
 

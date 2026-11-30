@@ -3,24 +3,36 @@
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 from sazed_worker.dispatch import mcp, preflight, profiles
 from sazed_worker.dispatch.__main__ import main
 from sazed_worker.dispatch.plan import Plan, Task
-from sazed_worker.dispatch.workspace import git, run_code
+from sazed_worker.dispatch.workspace import LAST_LINE_MAX, git, run_code
 from tests import registry
 
+FAKE = Path(__file__).resolve().parents[1] / "sazed_worker" / "dispatch" / "fake_agent.py"
 PLAN = {
     "id": "p1",
     "check": "cd web && pnpm install && CI=1 pnpm test > out.txt; ./scripts/lint.sh | tee log",
     "tasks": [{"id": "api", "goal": "g", "done": "d", "owns": ["src/api/**"]}],
 }
+
+
+def _tmp(case: unittest.TestCase, prefix: str) -> Path:
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    case.addCleanup(shutil.rmtree, path, ignore_errors=True)
+    return path
 
 
 def _repo(path: Path) -> Path:
@@ -41,9 +53,24 @@ def _commit(repo: Path, name: str) -> None:
     git("commit", "-q", "-m", name, cwd=repo)
 
 
+class Listener(BaseHTTPRequestHandler):
+    seen: list[str] = []
+
+    def _answer(self) -> None:
+        Listener.seen.append(f"{self.command} {self.path}")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"[]")
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *args) -> None:
+        pass
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="dispatch-preflight-"))
+        self.tmp = _tmp(self, "dispatch-preflight-")
         self.repo = _repo(self.tmp / "repo")
         _commit(self.repo, "README.md")
         (self.tmp / "plan.json").write_text(json.dumps(PLAN))
@@ -70,6 +97,18 @@ class Cli(unittest.TestCase):
         self.assertIn("DISPATCH_SAZED_URL", out)
         self.assertIn("~/.config/ai-context/agent.env", out)
 
+    def test_a_blank_or_malformed_url_refuses_too(self):
+        for url in ("   ", "\t"):
+            with self.subTest(url=url):
+                os.environ["DISPATCH_SAZED_URL"] = url
+                self.assertEqual(self.cli("validate")[:2], (1, f"- {preflight.NO_URL}\n"))
+        for url in ("not a url", "ftp://sazed", "http://"):
+            with self.subTest(url=url):
+                os.environ["DISPATCH_SAZED_URL"] = url
+                code, out, _ = self.cli("validate")
+                self.assertEqual(code, 1)
+                self.assertIn(f"DISPATCH_SAZED_URL is {url!r}, not an http(s) URL", out)
+
     def test_validate_lists_the_refusal_with_the_plans_own_problems(self):
         bad = {**PLAN, "tasks": [{"id": "api", "goal": "g", "owns": ["x"]}]}
         (self.tmp / "plan.json").write_text(json.dumps(bad))
@@ -89,12 +128,34 @@ class Cli(unittest.TestCase):
         self.assertFalse(git("branch", "--list", "integ/*", cwd=self.repo))
         self.assertFalse((self.tmp / "home" / "p1" / "integ").exists())
 
+    def test_go_offline_sends_nothing_to_sazed_even_with_the_url_set(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Listener)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Listener.seen = []
+        os.environ.update(
+            {
+                "DISPATCH_SAZED_URL": f"http://127.0.0.1:{server.server_port}",
+                "DISPATCH_CLAUDE": f"{sys.executable} {FAKE}",
+                "DISPATCH_FAKE_MODES": "{}",
+            }
+        )
+        (self.tmp / "plan.json").write_text(json.dumps({**PLAN, "check": "true"}))
+        code, out, _ = self.cli("go", "--repo", str(self.repo), "--offline")
+        self.assertEqual(code, 0)
+        self.assertIn('"api": "landed"', out)
+        self.assertEqual(Listener.seen, [])
+        rows = (self.tmp / "home" / "p1" / "board" / "api.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(rows[-1])["state"], "landed")
+
     def test_an_unreachable_sazed_warns_and_does_not_refuse(self):
         os.environ["DISPATCH_SAZED_URL"] = "http://127.0.0.1:1"
         code, _, err = self.cli("validate")
         self.assertEqual(code, 0)
         self.assertIn(
-            "dispatch: Sazed at http://127.0.0.1:1 did not answer, so profiles came from the cache",
+            "dispatch: Sazed at http://127.0.0.1:1 did not answer the profiles request, so "
+            "profiles came from the cache; rows stay in the local board for sync",
             err,
         )
 
@@ -110,7 +171,7 @@ class Cli(unittest.TestCase):
 
 class Behind(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="dispatch-behind-"))
+        self.tmp = _tmp(self, "dispatch-behind-")
         seed = _repo(self.tmp / "seed")
         _commit(seed, "a")
         self.remote = self.tmp / "remote.git"
@@ -133,7 +194,7 @@ class Behind(unittest.TestCase):
         git("fetch", "-q", cwd=self.here)
         git("remote", "set-url", "origin", str(self.tmp / "gone.git"), cwd=self.here)
         fetch, count = preflight.behind(self.here)
-        self.assertRegex(fetch, r"^could not fetch origin/main \(.+\), so the commit count is from")
+        self.assertRegex(fetch, r"^could not fetch origin/main \([^\n]+\), so the commit count")
         self.assertIn("2 commits behind origin/main", count)
 
     def test_an_up_to_date_checkout_or_none_at_all_says_nothing(self):
@@ -141,17 +202,59 @@ class Behind(unittest.TestCase):
         self.assertEqual(preflight.behind(self.here), [])
         self.assertEqual(preflight.behind(self.tmp), [])
 
+    def test_the_fetch_never_prompts_and_runs_ssh_in_batch_mode(self):
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        record = self.tmp / "ssh-args"
+        ssh = bin_dir / "ssh"
+        ssh.write_text(f'#!/bin/sh\necho "$GIT_TERMINAL_PROMPT $*" > "{record}"\nexit 1\n')
+        ssh.chmod(0o755)
+        git("remote", "set-url", "origin", "ssh://git@example.invalid/x.git", cwd=self.here)
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_SSH_COMMAND", "GIT_SSH")}
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+        with mock.patch.dict("os.environ", env, clear=True):
+            self.assertIn("could not fetch origin/main", preflight.behind(self.here)[0])
+        self.assertTrue(record.read_text().startswith("0 -o BatchMode=yes "))
 
-class WindowsTools(unittest.TestCase):
+    def test_a_hung_transport_is_killed_with_its_session_at_the_cap(self):
+        sleep = "sleep 41.7"
+        git("remote", "set-url", "origin", "ssh://git@example.invalid/x.git", cwd=self.here)
+        started = time.monotonic()
+        with (
+            mock.patch.object(preflight, "FETCH_TIMEOUT_S", 1),
+            mock.patch.dict("os.environ", {"GIT_SSH_COMMAND": f"{sleep} #"}),
+        ):
+            warnings = preflight.behind(self.here)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("could not fetch origin/main (no answer in 1 s)", warnings[0])
+        left = subprocess.run(["pgrep", "-f", sleep], capture_output=True, text=True)
+        self.assertEqual(left.stdout, "")
+
+
+class CheckTools(unittest.TestCase):
     def test_tools_are_read_from_each_simple_command(self):
-        self.assertEqual(preflight.tools(PLAN["check"]), ["cd", "pnpm", "pnpm", "tee"])
-        self.assertEqual(preflight.tools("echo 'unclosed"), [])
+        cases = {
+            PLAN["check"]: ["cd", "pnpm", "pnpm", "tee"],
+            "env FOO=1 pnpm i": ["pnpm"],
+            "timeout 60 pnpm test": ["pnpm"],
+            "nice -n 10 pnpm test": ["pnpm"],
+            "! pnpm test": ["pnpm"],
+            "[ ! -f x ] || make": ["[", "make"],
+            "pnpm i\npytest -q": ["pnpm", "pytest"],
+            "pnpm i \\\n  --frozen; make": ["pnpm", "make"],
+            "/mnt/c/npm/pnpm i": ["/mnt/c/npm/pnpm"],
+            "bash -c 'pnpm i'": ["bash"],
+            "echo 'unclosed": [],
+        }
+        for command, names in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(preflight.tools(command), names)
 
-    def test_a_windows_binary_under_wsl_is_named_with_its_path(self):
+    def test_a_missing_tool_or_a_windows_one_under_wsl_is_named(self):
         plan = Plan(
             id="p",
-            tasks=[Task(id="a", goal="g", done="d", check="poetry run pytest")],
-            check=PLAN["check"],
+            tasks=[Task(id="a", goal="g", done="d", check="cd x && poetry run pytest")],
+            check="pnpm test && pytest",
         )
         paths = {"pnpm": "/mnt/c/Program Files/nodejs/pnpm", "poetry": "/usr/bin/poetry"}
         with (
@@ -166,20 +269,46 @@ class WindowsTools(unittest.TestCase):
             warnings,
             [
                 "the check calls pnpm, which resolves to /mnt/c/Program Files/nodejs/pnpm, a "
-                "Windows binary under WSL: install a Linux pnpm or put one first on PATH"
+                "Windows binary under WSL: install a Linux pnpm or put one first on PATH",
+                "the check calls pytest, which is not on PATH here",
             ],
         )
 
+    def test_under_wsl_reads_the_kernel_release(self):
+        for release, wsl in (("5.15.153.1-microsoft-standard-WSL2", True), ("6.8.0-45", False)):
+            with (
+                self.subTest(release=release),
+                mock.patch.object(
+                    preflight.platform, "uname", return_value=mock.Mock(release=release)
+                ),
+            ):
+                self.assertEqual(preflight.under_wsl(), wsl)
+
 
 class CheckTimeout(unittest.TestCase):
+    def timed_out(self, script: str) -> str:
+        code, out = run_code(
+            f'{sys.executable} -c "{script}; import time; time.sleep(10)"', Path.cwd(), 1
+        )
+        self.assertEqual(code, -1)
+        return out
+
     def test_a_timed_out_check_reports_the_last_line_it_printed(self):
-        line = f"{sys.executable} -c \"import time; print('install', flush=True); "
-        code, out = run_code(line + "print('build', flush=True); time.sleep(10)\"", Path.cwd(), 1)
-        self.assertEqual((code, out), (-1, "timed out after 1 s; its last line: build"))
+        out = self.timed_out("print('install', flush=True); print('build', flush=True)")
+        self.assertEqual(out, "timed out after 1 s; its last line: build")
+
+    def test_the_last_line_can_come_from_stderr(self):
+        out = self.timed_out("import sys; sys.stderr.write('tests\\n'); sys.stderr.flush()")
+        self.assertEqual(out, "timed out after 1 s; its last line: tests")
+
+    def test_the_last_line_is_capped_and_loses_its_terminal_escapes(self):
+        long = self.timed_out("print('x' * 300, flush=True)")
+        self.assertEqual(long, f"timed out after 1 s; its last line: {'x' * LAST_LINE_MAX}")
+        title = self.timed_out(r"print('\x1b]0;evil\x07ok \x1b[31mred\x1b[0m', flush=True)")
+        self.assertEqual(title, "timed out after 1 s; its last line: ok red")
 
     def test_a_silent_timed_out_check_says_so(self):
-        code, out = run_code(f'{sys.executable} -c "import time; time.sleep(10)"', Path.cwd(), 1)
-        self.assertEqual((code, out), (-1, "timed out after 1 s; it printed nothing"))
+        self.assertEqual(self.timed_out("pass"), "timed out after 1 s; it printed nothing")
 
 
 if __name__ == "__main__":
