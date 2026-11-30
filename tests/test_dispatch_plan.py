@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from sazed_worker.dispatch import plan as plans
+from sazed_worker.dispatch import preflight
 from sazed_worker.dispatch.__main__ import main
 from sazed_worker.dispatch.plan import Plan, Task, could_overlap, resolve, validate
 from tests import registry
@@ -148,14 +149,18 @@ class Cli(unittest.TestCase):
     def _run(self, data, config=None):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "plan.json").write_text(json.dumps(data))
-        argv = ["validate", str(tmp / "plan.json")]
+        argv = ["validate", str(tmp / "plan.json"), "--offline"]
         if config:
             (tmp / "ws.toml").write_text(config)
             argv += ["--config", str(tmp / "ws.toml")]
         registry.write_cache(tmp / "home")
         out = io.StringIO()
         env = {"DISPATCH_HOME": str(tmp / "home"), "DISPATCH_SAZED_URL": ""}
-        with redirect_stdout(out), mock.patch.dict("os.environ", env):
+        with (
+            redirect_stdout(out),
+            mock.patch.dict("os.environ", env),
+            mock.patch.object(preflight, "CHECKOUT", tmp),
+        ):
             code = main(argv)
         return code, out.getvalue()
 

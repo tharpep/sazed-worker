@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+LAST_LINE_MAX = 200
+
 
 class GitError(RuntimeError):
     pass
@@ -30,9 +32,16 @@ def run_code(command: str, cwd: Path, timeout_s: int = 1200) -> tuple[int, str]:
         proc = subprocess.run(
             command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout_s
         )
-    except subprocess.TimeoutExpired:
-        return -1, f"timed out after {timeout_s} s"
+    except subprocess.TimeoutExpired as e:
+        return -1, f"timed out after {timeout_s} s; {_last_line(e.stdout, e.stderr)}"
     return proc.returncode, (proc.stdout + proc.stderr)[-1500:]
+
+
+def _last_line(*streams: bytes | str | None) -> str:
+    # On POSIX a timed-out run leaves its partial output as bytes, even with text=True.
+    text = "".join(s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in streams)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return f"its last line: {lines[-1][-LAST_LINE_MAX:]}" if lines else "it printed nothing"
 
 
 @dataclass(frozen=True)
