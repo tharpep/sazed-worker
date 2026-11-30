@@ -20,6 +20,7 @@ WINDOWS_MOUNT = "/mnt/"
 SEPARATORS = set("&|;()")
 REDIRECTS = set("<>")
 WRAPPERS = {"env", "timeout", "nice", "nohup", "time", "exec", "command"}
+WRAPPER_OPTION_ARGS = {"-u", "-C", "-S", "-s", "-k", "-n"}
 WRAPPER_ARG = re.compile(r"^(-.*|\w+=.*|\d+(\.\d+)?[smhd]?)$")
 BUILTINS = set(
     ". : [ [[ alias break case cd continue do done echo elif else esac eval exit export false fi "
@@ -39,15 +40,14 @@ def check(
 ) -> tuple[list[str], list[str]]:
     """(refusals, warnings): every problem found, and a refusal stops the run."""
     refusals, warnings = [], []
-    raw = os.environ.get("DISPATCH_SAZED_URL", "")
-    url = raw.strip()
+    url = os.environ.get("DISPATCH_SAZED_URL", "")
     parts = urllib.parse.urlsplit(url)
     if not url:
         if not offline:
             refusals.append(NO_URL)
     elif parts.scheme not in ("http", "https") or not parts.netloc:
         refusals.append(
-            f"DISPATCH_SAZED_URL is {raw!r}, not an http(s) URL, so no row would reach the board "
+            f"DISPATCH_SAZED_URL is {url!r}, not an http(s) URL, so no row would reach the board "
             "(dispatch manual, Board upkeep). Fix it in ~/.config/ai-context/agent.env, or pass "
             "--offline for a run meant to stay off the board (sync posts its rows later)."
         )
@@ -145,6 +145,8 @@ def _line_tools(line: str) -> list[str]:
             skip = True
         elif start and token == "!":
             continue
+        elif wrapped and token in WRAPPER_OPTION_ARGS:
+            skip = True
         elif wrapped and WRAPPER_ARG.match(token):
             continue
         elif start and (wrapped or "=" not in token):

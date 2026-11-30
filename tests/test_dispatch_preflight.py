@@ -17,6 +17,7 @@ from unittest import mock
 
 from sazed_worker.dispatch import mcp, preflight, profiles
 from sazed_worker.dispatch.__main__ import main
+from sazed_worker.dispatch.mirror import Mirror
 from sazed_worker.dispatch.plan import Plan, Task
 from sazed_worker.dispatch.workspace import LAST_LINE_MAX, git, run_code
 from tests import registry
@@ -149,6 +150,28 @@ class Cli(unittest.TestCase):
         rows = (self.tmp / "home" / "p1" / "board" / "api.jsonl").read_text().splitlines()
         self.assertEqual(json.loads(rows[-1])["state"], "landed")
 
+    def test_go_offline_with_no_cache_says_it_is_offline(self):
+        (self.tmp / "home" / "profiles.json").unlink()
+        os.environ["DISPATCH_SAZED_URL"] = "http://127.0.0.1:1"
+        code, out, _ = self.cli("go", "--repo", str(self.repo), "--offline")
+        self.assertEqual(code, 1)
+        self.assertIn("no agent profiles: this run is --offline and there is no cache at", out)
+        self.assertIn("Run validate once without --offline", out)
+        self.assertNotIn("is not set", out)
+
+    def test_a_padded_url_is_stripped_once_for_every_reader(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Listener)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Listener.seen = []
+        url = f"http://127.0.0.1:{server.server_port}"
+        os.environ["DISPATCH_SAZED_URL"] = f"  {url} \n"
+        code, _, _ = self.cli("validate")
+        self.assertEqual(code, 0)
+        self.assertIn("GET /agents/profiles", Listener.seen)
+        self.assertEqual(Mirror.from_env("p1").base, url)
+
     def test_an_unreachable_sazed_warns_and_does_not_refuse(self):
         os.environ["DISPATCH_SAZED_URL"] = "http://127.0.0.1:1"
         code, _, err = self.cli("validate")
@@ -237,6 +260,8 @@ class CheckTools(unittest.TestCase):
             PLAN["check"]: ["cd", "pnpm", "pnpm", "tee"],
             "env FOO=1 pnpm i": ["pnpm"],
             "timeout 60 pnpm test": ["pnpm"],
+            "timeout -s KILL 60 pnpm test": ["pnpm"],
+            "env -u X pnpm test": ["pnpm"],
             "nice -n 10 pnpm test": ["pnpm"],
             "! pnpm test": ["pnpm"],
             "[ ! -f x ] || make": ["[", "make"],

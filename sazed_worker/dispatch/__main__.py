@@ -38,7 +38,7 @@ SHARED_UMASK = 0o022
 
 def _load(args: argparse.Namespace, resolves: bool = True) -> tuple[plans.Plan, dict]:
     if resolves:
-        profiles.load(args.unattended)
+        profiles.load(args.unattended, getattr(args, "offline", False))
         mcp.load(args.unattended)
     loaded = plans.load(Path(args.plan))
     config = plans.load_config(Path(args.config) if args.config else None)
@@ -220,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     command("sync", "post the plan and every board row to Sazed")
     command("clean", "remove the plan's worktrees and task branches")
     args = parser.parse_args(argv)
+    if "DISPATCH_SAZED_URL" in os.environ:
+        # Stripped once here, so the preflight, profiles, MCP and the mirror read the same value.
+        os.environ["DISPATCH_SAZED_URL"] = os.environ["DISPATCH_SAZED_URL"].strip()
     if getattr(args, "offline", False):
         # Profiles, the MCP registry and the mirror all read this variable: without it they use
         # their caches and the local board, so nothing reaches Sazed until sync.

@@ -99,7 +99,7 @@ def fetch_unattended(
         raise ProfilesError(f"{lead}{path} answered a malformed entry ({e!r})") from e
 
 
-def load(unattended: bool = False) -> tuple[dict[str, dict[str, Any]], str]:
+def load(unattended: bool = False, offline: bool = False) -> tuple[dict[str, dict[str, Any]], str]:
     """Fetch once, remember the result for resolve, and return it with its source."""
     global _active
     if unattended:
@@ -120,6 +120,12 @@ def load(unattended: bool = False) -> tuple[dict[str, dict[str, Any]], str]:
             return _active
         except Exception as e:
             print(f"dispatch: profiles from {base} failed, using the cache: {e}", file=sys.stderr)
+    if not path.exists() and offline:
+        raise ProfilesError(
+            f"no agent profiles: this run is --offline and there is no cache at {path}. "
+            "Run validate once without --offline, with DISPATCH_SAZED_URL set and Sazed "
+            "reachable, to write the cache."
+        )
     if not path.exists():
         where = f"Sazed at {base} did not answer" if base else "DISPATCH_SAZED_URL is not set"
         raise ProfilesError(
