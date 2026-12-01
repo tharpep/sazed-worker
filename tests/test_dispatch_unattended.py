@@ -21,7 +21,7 @@ from sazed_worker.dispatch import check_tool, integrate, mcp, profiles, run_agen
 from sazed_worker.dispatch.__main__ import main
 from sazed_worker.dispatch.board import Board
 from sazed_worker.dispatch.hook import reason_for
-from sazed_worker.dispatch.plan import Plan, Task
+from sazed_worker.dispatch.plan import WORKSTREAM_CHECK, Check, Plan, Task
 from sazed_worker.dispatch.run_agent import run_task
 from sazed_worker.dispatch.unattended import UnattendedWorkspace, plan_refusal
 from sazed_worker.dispatch.workspace import GitError, git
@@ -29,6 +29,7 @@ from tests import registry
 
 FAKE = Path(__file__).resolve().parents[1] / "sazed_worker" / "dispatch" / "fake_agent.py"
 CHECK = "sh check.sh"
+WORKSTREAM = Check(WORKSTREAM_CHECK, CHECK)
 SHELL_VARS = {"PWD", "SHLVL", "_", "OLDPWD"}
 JAIL_ENV = {
     "HOME", "USER", "PATH", "LANG", "GIT_TERMINAL_PROMPT",
@@ -307,8 +308,8 @@ class Contained(Case):
 
 
 class CheckToolProtocol(Case):
-    SPEC = {"check": "exit 3", "cwd": "/", "root": "/", "writable": [], "read_only": [],
-            "timeout_s": 30, "env": {}}  # fmt: skip
+    SPEC = {"checks": [["workstream check", "exit 3"]], "cwd": "/", "root": "/", "writable": [],
+            "read_only": [], "timeout_s": 30, "env": {}}  # fmt: skip
 
     def call(self, message: dict, ran=(0, "ok\n", "")) -> dict | None:
         with mock.patch.object(check_tool, "run_jailed", return_value=ran) as jailed:
@@ -327,7 +328,7 @@ class CheckToolProtocol(Case):
     def test_a_passing_check_is_a_result_and_the_command_comes_from_the_spec(self):
         reply = self.call({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                            "params": {"name": "run_check", "arguments": {}}})  # fmt: skip
-        text = {"type": "text", "text": "check passed (exit 0)\nok\n"}
+        text = {"type": "text", "text": "workstream check passed (exit 0)\nok\n"}
         self.assertEqual(reply["result"], {"content": [text], "isError": False})
         self.assertEqual(self.jailed.call_args.args[0], ["/bin/sh", "-c", "exit 3"])
 
@@ -336,7 +337,7 @@ class CheckToolProtocol(Case):
                            "params": {"name": "run_check"}}, ran=(1, "", "E402 boom\n"))
         self.assertTrue(reply["result"]["isError"])
         text = reply["result"]["content"][0]["text"]
-        self.assertEqual(text, "check failed (exit 1)\nE402 boom\n")
+        self.assertEqual(text, "workstream check failed (exit 1)\nE402 boom\n")
 
     def test_arguments_are_refused_and_nothing_runs(self):
         reply = self.call({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
@@ -349,8 +350,38 @@ class CheckToolProtocol(Case):
         reply = self.call({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                            "params": {"name": "run_check"}}, ran=(None, "", "sh timed out"))
         self.assertEqual(
-            reply["result"]["content"][0]["text"], "check failed: it was stopped after 30 s"
+            reply["result"]["content"][0]["text"],
+            "workstream check failed: it was stopped after 30 s",
         )
+
+    def run_two(self, *ran: tuple) -> tuple[bool, str, list]:
+        spec = self.SPEC | {"checks": [["task check", "ruff check ."],
+                                       ["workstream check", "sh check.sh"]]}  # fmt: skip
+        with mock.patch.object(check_tool, "run_jailed", side_effect=ran) as jailed:
+            passed, text = check_tool.run(spec)
+        return passed, text, [c.args[0][2] for c in jailed.call_args_list]
+
+    def test_the_task_check_runs_first_then_the_workstream_check(self):
+        passed, text, ran = self.run_two((0, "lint ok\n", ""), (0, "tests ok\n", ""))
+        self.assertEqual(ran, ["ruff check .", "sh check.sh"])
+        self.assertEqual(
+            (passed, text),
+            (True, "task check passed (exit 0)\nworkstream check passed (exit 0)\ntests ok\n"),
+        )
+
+    def test_a_failing_task_check_fails_and_names_itself(self):
+        passed, text, ran = self.run_two((1, "", "E501\n"))
+        self.assertEqual(ran, ["ruff check ."])
+        self.assertEqual((passed, text), (False, "task check failed (exit 1)\nE501\n"))
+
+    def test_a_failing_workstream_check_fails_after_a_passing_task_check(self):
+        passed, text, ran = self.run_two((0, "", ""), (1, "", "would reformat x.py\n"))
+        self.assertEqual(ran, ["ruff check .", "sh check.sh"])
+        self.assertEqual(
+            (passed, text),
+            (False, "task check passed (exit 0)\n"
+                    "workstream check failed (exit 1)\nwould reformat x.py\n"),
+        )  # fmt: skip
 
     def test_notifications_get_no_reply_and_unknown_methods_an_error(self):
         self.assertIsNone(self.call({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -605,7 +636,7 @@ class Jail(Case):
         (wt / "scripts" / "gen.py").write_text(body)
         ws.commit_owned(Task(id="gen", goal="g", done="d", owns=["scripts/**"]), "edit gen")
         before = ws.tip()
-        landing = ws.land("gen", "sh check.sh", "python3 scripts/gen.py", 60)
+        landing = ws.land("gen", [WORKSTREAM], "python3 scripts/gen.py", 60)
         return ws, before, landing
 
     def test_regen_output_outside_regen_outputs_fails_the_landing(self):
@@ -651,7 +682,7 @@ class Jail(Case):
         wt = ws.create("gen")
         (wt / "gen.py").write_text("import os\nos.makedirs('gen')\nopen('gen/o.txt','w')\n")
         ws.commit_owned(Task(id="gen", goal="g", done="d", owns=["gen.py"]), "gen")
-        landing = ws.land("gen", "sh check.sh", "python3 gen.py", 60)
+        landing = ws.land("gen", [WORKSTREAM], "python3 gen.py", 60)
         self.assertEqual(landing.state, "landed", landing.line)
         stat = git("show", "--name-only", "--format=%s", "integ/p1", cwd=self.repo)
         self.assertEqual(stat.splitlines(), ["regen after gen", "", "gen/o.txt"])
@@ -659,10 +690,12 @@ class Jail(Case):
     def test_a_hung_check_is_stopped_at_its_timeout(self):
         self.ws.create("t")
         run_dir = self.home / "runs" / "t"
-        self.ws.prepare_run("t", "sleep 60", 2, run_dir)
+        self.ws.prepare_run("t", [Check(WORKSTREAM_CHECK, "sleep 60")], 2, run_dir)
         spec = json.loads((run_dir / "check.json").read_text())
         passed, text = check_tool.run(spec | {"timeout_s": 2})
-        self.assertEqual((passed, text), (False, "check failed: it was stopped after 2 s"))
+        self.assertEqual(
+            (passed, text), (False, "workstream check failed: it was stopped after 2 s")
+        )
 
 
 @needs_jail
@@ -709,8 +742,12 @@ class Outcomes:
                                         "sazed-dispatch|api: api noshell"])
         ui = self.check_results("ui")
         self.assertEqual([r["is_error"] for r in ui], [True, False])
-        self.assertTrue(ui[0]["content"][0]["text"].startswith("check failed (exit 1)"))
-        self.assertTrue(ui[1]["content"][0]["text"].startswith("check passed (exit 0)"))
+        self.assertTrue(
+            ui[0]["content"][0]["text"].startswith("workstream check failed (exit 1)")
+        )
+        self.assertTrue(
+            ui[1]["content"][0]["text"].startswith("workstream check passed (exit 0)")
+        )
 
 
 @needs_root

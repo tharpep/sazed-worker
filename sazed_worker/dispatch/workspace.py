@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,7 +139,9 @@ class Workspace:
         out = git("diff", "--name-only", base, self.task_branch(task_id), cwd=self.repo)
         return [p for p in out.splitlines() if p]
 
-    def land(self, task_id: str, check: str, regen: str | None, timeout_s: int) -> Landing:
+    def land(
+        self, task_id: str, checks: Sequence[tuple[str, str]], regen: str | None, timeout_s: int
+    ) -> Landing:
         before = self.tip()
         task_dir = self.task_dir(task_id)
         self._cleanup_hooks(task_dir)
@@ -165,11 +167,12 @@ class Workspace:
             refused = self._commit_regen(task_id, before)
             if refused:
                 return refused
-        code, out = self.run_code(check, self.integ_dir, timeout_s)
-        if code != 0:
-            self._reset(before)
-            line = f"check failed after landing: {out[-300:]}"
-            return Landing("failed", line, reason="check_failed")
+        for name, command in checks:
+            code, out = self.run_code(command, self.integ_dir, timeout_s)
+            if code != 0:
+                self._reset(before)
+                line = f"{name} failed after landing: {out[-300:]}"
+                return Landing("failed", line, reason="check_failed")
         return Landing("landed", f"landed on {self.integ_branch}", self.tip())
 
     def _commit_regen(self, task_id: str, before: str) -> Landing | None:

@@ -4,7 +4,7 @@ import json
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sazed_worker.dispatch.profiles import cache_note, current
 from sazed_worker.dispatch.rules import glob_match
@@ -43,6 +43,27 @@ class Plan:
     interface_files: dict[str, str] = field(default_factory=dict)
     project: str | None = None
     board_plan: str | None = None
+
+
+class Check(NamedTuple):
+    name: str
+    command: str
+
+
+TASK_CHECK = "task check"
+WORKSTREAM_CHECK = "workstream check"
+
+
+def checks_for(plan: Plan, task: Task | None, config: dict[str, Any]) -> list[Check]:
+    """What a task lands against, in run order: its own check, then the workstream's. A task's
+    check adds to the workstream's and never replaces it, so a task check that skips the
+    formatter can't land unformatted code."""
+    own = task.check if task else None
+    workstream = plan.check or config.get("check")
+    found = [Check(TASK_CHECK, own)] if own else []
+    if workstream and workstream != own:
+        found.append(Check(WORKSTREAM_CHECK, workstream))
+    return found
 
 
 _TASK_KEYS = {"id", "goal", "done", "owns", "depends_on", "check", "profile"}
@@ -163,7 +184,6 @@ def validate(plan: Plan, config: dict[str, Any] | None = None) -> list[str]:
     except PlanError as e:
         return [str(e)]
 
-    workstream_check = plan.check or config.get("check")
     settings: dict[str, dict[str, Any]] = {}
     for t in plan.tasks:
         try:
@@ -179,7 +199,7 @@ def validate(plan: Plan, config: dict[str, Any] | None = None) -> list[str]:
             continue
         if not t.owns:
             problems.append(f"task {t.id} changes code but owns nothing")
-        if not (t.check or workstream_check):
+        if not checks_for(plan, t, config):
             problems.append(f"task {t.id} has no check of its own or the plan's")
         for glob in t.owns:
             shared = [i for i in plan.interfaces if could_overlap(glob, i)]

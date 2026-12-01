@@ -201,5 +201,48 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class ChecksFor(unittest.TestCase):
+    """A task's check adds to the workstream check and never replaces it."""
+
+    def test_a_task_check_runs_first_and_the_workstream_check_still_runs(self):
+        plan = _plan(_task("a", check="ruff check ."), check="sh check.sh")
+        self.assertEqual(
+            plans.checks_for(plan, plan.tasks[0], {}),
+            [("task check", "ruff check ."), ("workstream check", "sh check.sh")],
+        )
+
+    def test_the_plan_check_wins_over_the_config_check_as_the_workstream_check(self):
+        plan = _plan(_task("a", check="ruff check ."), check="sh check.sh")
+        found = plans.checks_for(plan, plan.tasks[0], {"check": "make all"})
+        self.assertEqual([c.command for c in found], ["ruff check .", "sh check.sh"])
+
+    def test_the_config_check_is_the_workstream_check_when_the_plan_has_none(self):
+        plan = _plan(_task("a", check="ruff check ."))
+        self.assertEqual(
+            plans.checks_for(plan, plan.tasks[0], {"check": "make all"}),
+            [("task check", "ruff check ."), ("workstream check", "make all")],
+        )
+
+    def test_a_task_check_with_no_workstream_check_runs_alone(self):
+        plan = _plan(_task("a", check="ruff check ."))
+        found = plans.checks_for(plan, plan.tasks[0], {})
+        self.assertEqual(found, [("task check", "ruff check .")])
+        self.assertEqual(validate(plan), [])
+
+    def test_a_task_check_equal_to_the_workstream_check_runs_once(self):
+        plan = _plan(_task("a", check="sh check.sh"), check="sh check.sh")
+        self.assertEqual(plans.checks_for(plan, plan.tasks[0], {}), [("task check", "sh check.sh")])
+
+    def test_no_task_means_the_workstream_check_alone(self):
+        plan = _plan(_task("a", check="ruff check ."), check="sh check.sh")
+        self.assertEqual(plans.checks_for(plan, None, {}), [("workstream check", "sh check.sh")])
+
+    def test_preflight_reads_the_tools_of_every_check_that_runs_and_no_other(self):
+        plan = _plan(_task("a", check="ruff check ."), _task("b", check=None), check="sh check.sh")
+        self.assertEqual(
+            preflight.checks(plan, {"check": "make all"}), ["sh check.sh", "ruff check ."]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

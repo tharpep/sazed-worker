@@ -141,7 +141,9 @@ class UnattendedLaunch(unittest.TestCase):
                        "env": {"SAZED_AGENT_USER": os.environ["SAZED_AGENT_USER"]}}},
         )  # fmt: skip
         check = json.loads((run_dir / "check.json").read_text())
-        self.assertEqual((check["check"], check["timeout_s"]), ("sh check.sh", 1200))
+        self.assertEqual(
+            (check["checks"], check["timeout_s"]), ([["workstream check", "sh check.sh"]], 1200)
+        )
         settings = json.loads((run_dir / "agent-settings.json").read_text())
         self.assertNotIn("Bash", json.dumps(settings))
         self.assertEqual(

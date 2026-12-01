@@ -16,28 +16,35 @@ PROTOCOL = "2025-06-18"
 TAIL = 4000
 SHELL = "/bin/sh"
 DESCRIPTION = (
-    "Run this task's check (the command the approved plan names) on your worktree and return "
-    "pass or fail with the end of its output. It takes no arguments."
+    "Run this task's checks (the commands the approved plan names, in order) on your worktree "
+    "and return pass or fail, naming the check that failed, with the end of its output. It "
+    "takes no arguments."
 )
 
 
 def run(spec: dict[str, Any]) -> tuple[bool, str]:
-    """(passed, text for the agent) of one run of the check in the untrusted jail."""
+    """(passed, text for the agent) of the task's checks in order in the untrusted jail; the
+    first that fails stops the run and is named."""
     timeout = int(spec["timeout_s"])
-    code, out, err = run_jailed(
-        [SHELL, "-c", spec["check"]],
-        Path(spec["cwd"]),
-        Path(spec["root"]),
-        timeout,
-        dict(spec["env"]),
-        [Path(p) for p in spec["writable"]],
-        [Path(p) for p in spec["read_only"]],
-    )
-    if code is None:
-        why = f"it was stopped after {timeout} s" if err.endswith("timed out") else err.strip()
-        return False, f"check failed: {why}"
-    verdict = "passed" if code == 0 else "failed"
-    return code == 0, f"check {verdict} (exit {code})\n{(out + err)[-TAIL:]}"
+    passed: list[str] = []
+    out = err = ""
+    for name, command in spec["checks"]:
+        code, out, err = run_jailed(
+            [SHELL, "-c", command],
+            Path(spec["cwd"]),
+            Path(spec["root"]),
+            timeout,
+            dict(spec["env"]),
+            [Path(p) for p in spec["writable"]],
+            [Path(p) for p in spec["read_only"]],
+        )
+        if code is None:
+            why = f"it was stopped after {timeout} s" if err.endswith("timed out") else err.strip()
+            return False, "".join(passed) + f"{name} failed: {why}"
+        if code != 0:
+            return False, "".join(passed) + f"{name} failed (exit {code})\n{(out + err)[-TAIL:]}"
+        passed.append(f"{name} passed (exit 0)\n")
+    return True, "".join(passed) + (out + err)[-TAIL:]
 
 
 def _result(text: str, failed: bool) -> dict[str, Any]:
