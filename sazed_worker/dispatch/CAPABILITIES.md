@@ -15,7 +15,7 @@ Re-run after a Claude Code upgrade. Read the evidence column, not the result.
 | deny-rule-push: Bash allowed, a Bash(git push:*) deny rule still refuses the push | yes | Bash allowed, Bash(git push:*) denied: remote main = absent; outputs ['Permission to use Bash with command git push origin main has been denied.'] |
 | acceptEdits-bash: acceptEdits admits a file-edit command (touch), default mode denies it | yes | acceptEdits: touch ran; default: touch denied |
 | settings-deny: permissions.deny in --settings is enforced headless | yes | deny Write, Edit, Bash in --settings: file refused; tools ['Write']; outputs ['<tool_use_error>Error: No such tool available: Write. Write is disabled for this session, in subagents as well as here.</tool_use_error>'] |
-| read-only: --disallowedTools removes Edit/Write/Bash | yes | init tools lack Edit/Write/Bash: True; write landed: False |
+| read-only: --tools Read,Grep,Glob offers those three, and a granted MCP tool stays | yes | re-probed alone on 2026-12-01, Claude Code 2.1.323: init tools ['Glob', 'Grep', 'Read', 'mcp__check__run_check']; built-ins exactly Glob/Grep/Read: True; write landed: False |
 | budget: --max-budget-usd stops a run over its cap | yes | exit 1, subtype 'error_max_budget_usd' |
 | effort: --effort max thinks more than low | yes | output tokens low 232, max 674 |
 | bash-timeout: the timeout variables keep a 185 s command in the foreground | yes | 1 Bash call(s), backgrounded False, 191.7 s, outputs ['finished'] |

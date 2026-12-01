@@ -41,9 +41,11 @@ EVIDENCE_TOOLS = (
     "find_by_name",
     "list_dir",
 )
-READ_ONLY_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash")
-UNATTENDED_READ_TOOLS = ("Read", "Grep", "Glob")
-UNATTENDED_TOOLS = (*UNATTENDED_READ_TOOLS, "Edit", "Write")
+# Read-only is an allow-list of built-in tools: a five-tool denylist still offered 18 tools,
+# Agent and WebFetch among them. --tools governs built-ins only; granted MCP tools still come
+# from --mcp-config and --allowedTools.
+READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
+UNATTENDED_TOOLS = (*READ_ONLY_TOOLS, "Edit", "Write")
 UNATTENDED_READ_ALLOWED = ("Read(./**)", "Grep(./**)", "Glob(./**)")
 UNATTENDED_ALLOWED = (*UNATTENDED_READ_ALLOWED, "Edit(./**)", "Write(./**)")
 STOPPED = {
@@ -211,7 +213,7 @@ def task_spec(
         settings=settings_path,
         setting_sources="project",
         budget_usd=cfg.get("budget_usd"),
-        denied_tools=READ_ONLY_TOOLS if read_only else (),
+        tools=",".join(READ_ONLY_TOOLS) if read_only else None,
         mcp_config=grant.config,
         allowed_tools=tuple(grant.allowed),
         **common,
@@ -232,7 +234,7 @@ def unattended_spec(
     if cfg.get("engine", "claude") != "claude":
         raise ValueError("an unattended run launches only claude")
     effort = cfg.get("effort")
-    tools = UNATTENDED_READ_TOOLS if read_only else UNATTENDED_TOOLS
+    tools = READ_ONLY_TOOLS if read_only else UNATTENDED_TOOLS
     allowed = UNATTENDED_READ_ALLOWED if read_only else UNATTENDED_ALLOWED
     return RunSpec(
         engine="claude",
