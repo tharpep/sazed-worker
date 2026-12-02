@@ -349,7 +349,8 @@ CLAIMS: list[tuple[str, Callable[[Path], tuple[bool, str]]]] = [
     ),
     ("settings-deny: permissions.deny in --settings is enforced headless", claim_settings_deny),
     (
-        "read-only: --tools Read,Grep,Glob offers those three, and a granted MCP tool stays",
+        "read-only: --tools Read,Grep,Glob offers those three, and a configured MCP tool is "
+        "still offered",
         claim_read_only,
     ),
     ("budget: --max-budget-usd stops a run over its cap", claim_budget),
