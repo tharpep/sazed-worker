@@ -13,7 +13,7 @@ from typing import Any
 from sazed_worker import config
 from sazed_worker.config import BWRAP
 from sazed_worker.dispatch import mcp, profiles
-from sazed_worker.dispatch.plan import Plan, Task, resolve
+from sazed_worker.dispatch.plan import Plan, Task, checks_for, resolve
 from sazed_worker.dispatch.rules import edit_reason, folded, glob_match
 from sazed_worker.dispatch.workspace import GitError, Landing, Workspace, git
 from sazed_worker.jail import home_for, run_jailed
@@ -74,7 +74,7 @@ def plan_refusal(plan: Plan, config_: dict[str, Any]) -> str | None:
             return (
                 f"task {task.id} runs on agy, which keeps a shell an unattended run cannot remove"
             )
-        if not (task.check or plan.check or config_.get("check")):
+        if not checks_for(plan, task, config_):
             return f"task {task.id} has no check for run_check to run"
     return None
 
@@ -323,9 +323,11 @@ class UnattendedWorkspace(Workspace):
         git("reset", "-q", "--hard", "HEAD", cwd=d, guard=guard, env=env)
         git("clean", "-ffdxq", "-e", f"/{FARM}", cwd=d, guard=guard, env=env)
 
-    def land(self, task_id: str, check: str, regen: str | None, timeout_s: int):
+    def land(
+        self, task_id: str, checks: Sequence[tuple[str, str]], regen: str | None, timeout_s: int
+    ):
         self._scrub(self.integ_dir)
-        return super().land(task_id, check, regen, timeout_s)
+        return super().land(task_id, checks, regen, timeout_s)
 
     def _commit_regen(self, task_id: str, before: str) -> Landing | None:
         """Commit regen output inside regen_outputs only; anything else fails the landing."""
@@ -351,14 +353,17 @@ class UnattendedWorkspace(Workspace):
         self._scrub(d)
         return None
 
-    def prepare_run(self, task_id: str, check: str, timeout_s: int, run_dir: Path) -> Path:
+    def prepare_run(
+        self, task_id: str, checks: Sequence[tuple[str, str]], timeout_s: int, run_dir: Path
+    ) -> Path:
         """Write the run_check spec, the MCP config naming it, the agent's own Claude config
         folder and private transcripts; return the MCP config."""
         _traverse_only(run_dir)
         worktree = self.task_dir(task_id)
         scratch = self.scratch(f"wt/{task_id}")
         spec = {
-            "check": check,
+            "checks": [list(c) for c in checks],
+            "tracked": _git_z("ls-files", "-z", cwd=worktree, guard=self.guard(worktree)),
             "cwd": str(worktree),
             "root": str(self.home),
             "writable": [str(worktree), str(scratch)],

@@ -16,7 +16,7 @@ from sazed_worker.dispatch import mcp, unattended
 from sazed_worker.dispatch import settings as agent_settings
 from sazed_worker.dispatch.board import RED, Board
 from sazed_worker.dispatch.mirror import Mirror
-from sazed_worker.dispatch.plan import Plan, Task, could_overlap, resolve
+from sazed_worker.dispatch.plan import Check, Plan, Task, checks_for, could_overlap, resolve
 from sazed_worker.dispatch.steps import StepSender
 from sazed_worker.dispatch.workspace import GitError, Workspace
 from sazed_worker.run import Run
@@ -80,6 +80,12 @@ NO_SHELL_COMMIT_RULE = (
     " runs the check above. Do not commit: when you finish with state done, your changes"
     " inside your paths are committed for you, and anything else is discarded."
 )
+
+
+def describe(checks: list[Check]) -> str | None:
+    if len(checks) == 1:
+        return checks[0].command
+    return ", then ".join(f"{c.command} ({c.name})" for c in checks) or None
 
 
 def prompt_for(
@@ -266,7 +272,7 @@ def run_task(
         return board.write(task.id, "blocked", line, reason=reason)
     read_only = bool(cfg["read_only"])
     timeout_s = int(cfg["timeout_s"])
-    check = task.check or plan.check or config.get("check")
+    checks = checks_for(plan, task, config)
     worktree = ws.create(task.id)
     run_dir = ws.home / "runs" / task.id
     engine = cfg.get("engine", "claude")
@@ -284,8 +290,8 @@ def run_task(
             settings_path = agent_settings.build_unattended(
                 worktree, task.owns, run_dir, read_only
             )
-            mcp_config = ws.prepare_run(task.id, str(check), timeout_s, run_dir)
-            prompt = prompt_for(plan, task, read_only, check, unattended=True)
+            mcp_config = ws.prepare_run(task.id, checks, timeout_s, run_dir)
+            prompt = prompt_for(plan, task, read_only, describe(checks), unattended=True)
             agent_env = task_env | {"CLAUDE_CONFIG_DIR": str(ws.claude_config(run_dir))}
             spec = unattended_spec(
                 cfg, worktree, prompt, settings_path, mcp_config, read_only, agent_env, stderr_path
@@ -297,7 +303,7 @@ def run_task(
         worktree, task.owns, run_dir, timeout_s, engine=engine, read_only=read_only
     )
     granted = mcp.build(cfg.get("mcp") or {}, run_dir) if engine != "agy" else mcp.Grant()
-    prompt = prompt_for(plan, task, read_only, check)
+    prompt = prompt_for(plan, task, read_only, describe(checks))
     spec = task_spec(
         cfg, worktree, prompt, settings_path, read_only, granted, task_env, stderr_path
     )

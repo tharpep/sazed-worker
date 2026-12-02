@@ -11,7 +11,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from sazed_worker.dispatch.plan import Plan
+from sazed_worker.dispatch.plan import Plan, checks_for
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 FETCH_TIMEOUT_S = 20
@@ -124,8 +124,9 @@ def under_wsl() -> bool:
 
 
 def checks(plan: Plan, config: dict[str, Any]) -> list[str]:
-    found = [plan.check, config.get("check"), *(t.check for t in plan.tasks)]
-    return list(dict.fromkeys(c for c in found if c))
+    found = [c.command for c in checks_for(plan, None, config)]
+    found += [c.command for t in plan.tasks for c in checks_for(plan, t, config)]
+    return list(dict.fromkeys(found))
 
 
 def _line_tools(line: str) -> list[str]:

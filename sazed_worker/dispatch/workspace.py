@@ -4,11 +4,16 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 LAST_LINE_MAX = 200
+LEAVE_TREE = "a check must leave the tree as it found it"
+
+
+def edited_line(name: str, edited: list[str]) -> str:
+    return f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
 TERMINAL_ESCAPES = re.compile(
     r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\x5c)?|.)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
 )
@@ -139,7 +144,9 @@ class Workspace:
         out = git("diff", "--name-only", base, self.task_branch(task_id), cwd=self.repo)
         return [p for p in out.splitlines() if p]
 
-    def land(self, task_id: str, check: str, regen: str | None, timeout_s: int) -> Landing:
+    def land(
+        self, task_id: str, checks: Sequence[tuple[str, str]], regen: str | None, timeout_s: int
+    ) -> Landing:
         before = self.tip()
         task_dir = self.task_dir(task_id)
         self._cleanup_hooks(task_dir)
@@ -165,12 +172,28 @@ class Workspace:
             refused = self._commit_regen(task_id, before)
             if refused:
                 return refused
-        code, out = self.run_code(check, self.integ_dir, timeout_s)
-        if code != 0:
-            self._reset(before)
-            line = f"check failed after landing: {out[-300:]}"
-            return Landing("failed", line, reason="check_failed")
+        for name, command in checks:
+            code, out = self.run_code(command, self.integ_dir, timeout_s)
+            if code != 0:
+                self._reset(before)
+                line = f"{name} failed after landing: {out[-300:]}"
+                return Landing("failed", line, reason="check_failed")
+            # A check that rewrites files (ruff --fix, a formatter) would let the next check pass
+            # on a tree that is not the commit that lands. Untracked and ignored output is fine.
+            edited = self.tracked_changes()
+            if edited:
+                self._reset(before)
+                return Landing("failed", edited_line(name, edited), reason="check_failed")
         return Landing("landed", f"landed on {self.integ_branch}", self.tip())
+
+    def tracked_changes(self) -> list[str]:
+        """Tracked paths in the integ worktree whose content differs from HEAD, unquoted."""
+        guard, env = self.guard(self.integ_dir), self.git_env()
+        out = git(
+            "-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--",
+            cwd=self.integ_dir, guard=guard, env=env,
+        )  # fmt: skip
+        return out.splitlines()
 
     def _commit_regen(self, task_id: str, before: str) -> Landing | None:
         """Commit what regen changed; a Landing only when the regen output is refused."""

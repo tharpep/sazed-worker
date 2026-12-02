@@ -8,10 +8,10 @@ from typing import Any
 
 from sazed_worker.dispatch import pr_export
 from sazed_worker.dispatch.board import RED, Board
-from sazed_worker.dispatch.plan import Plan, Task, resolve
+from sazed_worker.dispatch.plan import Check, Plan, Task, checks_for, resolve
 from sazed_worker.dispatch.rules import glob_match
 from sazed_worker.dispatch.run_agent import refusal, run_task, unready_deps
-from sazed_worker.dispatch.workspace import Workspace
+from sazed_worker.dispatch.workspace import Workspace, edited_line
 
 NO_TESTS_RAN = 5
 
@@ -36,8 +36,8 @@ def order(plan: Plan) -> list[Task]:
     return [tasks[t] for t in done]
 
 
-def _check(plan: Plan, task: Task | None, config: dict[str, Any]) -> str:
-    found = (task.check if task else None) or plan.check or config.get("check")
+def _checks(plan: Plan, task: Task | None, config: dict[str, Any]) -> list[Check]:
+    found = checks_for(plan, task, config)
     if not found:
         raise IntegrateError("no check to land against")
     return found
@@ -57,11 +57,19 @@ def init(
             path = ws.integ_dir / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        code, out = ws.run_code(_check(plan, None, config), ws.integ_dir)
-        if code not in (0, NO_TESTS_RAN):
-            if fresh:
-                ws.discard([])
-            raise IntegrateError(f"the check fails on the interface files: {out[-300:]}")
+        for name, command in _checks(plan, None, config):
+            code, out = ws.run_code(command, ws.integ_dir)
+            if code not in (0, NO_TESTS_RAN):
+                if fresh:
+                    ws.discard([])
+                raise IntegrateError(f"the {name} fails on the interface files: {out[-300:]}")
+            edited = [p for p in ws.tracked_changes() if p not in plan.interface_files]
+            if edited:
+                if fresh:
+                    ws.discard([])
+                else:
+                    ws._reset(ws.tip())
+                raise IntegrateError(edited_line(name, edited))
         ws.commit_all(f"Interfaces for {plan.id}", list(plan.interface_files))
     return ws.tip()
 
@@ -85,7 +93,7 @@ def land(
             line = f"left its owns: {', '.join(strays)}"
             rows.append(board.write(task.id, "failed", line, reason="left_owns"))
             break
-        landing = ws.land(task.id, _check(plan, task, config), plan.regen, int(cfg["timeout_s"]))
+        landing = ws.land(task.id, _checks(plan, task, config), plan.regen, int(cfg["timeout_s"]))
         rows.append(
             board.write(
                 task.id, landing.state, landing.line, ref=landing.ref, reason=landing.reason

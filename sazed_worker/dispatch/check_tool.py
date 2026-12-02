@@ -1,14 +1,17 @@
 """run_check: the stdio MCP server that runs the approved plan's check for an unattended agent."""
 
 import argparse
+import hashlib
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from sazed_worker.dispatch.workspace import edited_line  # noqa: E402
 from sazed_worker.jail import run_jailed  # noqa: E402
 
 TOOL = "run_check"
@@ -16,28 +19,62 @@ PROTOCOL = "2025-06-18"
 TAIL = 4000
 SHELL = "/bin/sh"
 DESCRIPTION = (
-    "Run this task's check (the command the approved plan names) on your worktree and return "
-    "pass or fail with the end of its output. It takes no arguments."
+    "Run this task's checks (the commands the approved plan names, in order) on your worktree "
+    "and return pass or fail, naming the check that failed, with the end of its output. It "
+    "takes no arguments."
 )
 
 
+def snapshot(root: Path, tracked: list[str]) -> dict[str, bytes | None]:
+    """A digest of each tracked path as it is on disk, read without git: this server runs as
+    the agent, whose git would read a .git the agent may not reach."""
+    found: dict[str, bytes | None] = {}
+    for rel in tracked:
+        path = root / rel
+        try:
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                found[rel] = b"link:" + os.fsencode(os.readlink(path))
+            elif stat.S_ISREG(mode):
+                found[rel] = hashlib.sha256(path.read_bytes()).digest()
+            else:
+                found[rel] = b"other"
+        except FileNotFoundError:
+            found[rel] = None
+        except OSError:
+            found[rel] = b"unreadable"
+    return found
+
+
 def run(spec: dict[str, Any]) -> tuple[bool, str]:
-    """(passed, text for the agent) of one run of the check in the untrusted jail."""
+    """(passed, text for the agent) of the task's checks in order in the untrusted jail; the
+    first that fails, or that changes a tracked file, stops the run and is named."""
     timeout = int(spec["timeout_s"])
-    code, out, err = run_jailed(
-        [SHELL, "-c", spec["check"]],
-        Path(spec["cwd"]),
-        Path(spec["root"]),
-        timeout,
-        dict(spec["env"]),
-        [Path(p) for p in spec["writable"]],
-        [Path(p) for p in spec["read_only"]],
-    )
-    if code is None:
-        why = f"it was stopped after {timeout} s" if err.endswith("timed out") else err.strip()
-        return False, f"check failed: {why}"
-    verdict = "passed" if code == 0 else "failed"
-    return code == 0, f"check {verdict} (exit {code})\n{(out + err)[-TAIL:]}"
+    cwd, tracked = Path(spec["cwd"]), list(spec["tracked"])
+    before = snapshot(cwd, tracked)
+    passed: list[str] = []
+    out = err = ""
+    for name, command in spec["checks"]:
+        code, out, err = run_jailed(
+            [SHELL, "-c", command],
+            cwd,
+            Path(spec["root"]),
+            timeout,
+            dict(spec["env"]),
+            [Path(p) for p in spec["writable"]],
+            [Path(p) for p in spec["read_only"]],
+        )
+        if code is None:
+            why = f"it was stopped after {timeout} s" if err.endswith("timed out") else err.strip()
+            return False, "".join(passed) + f"{name} failed: {why}"
+        if code != 0:
+            return False, "".join(passed) + f"{name} failed (exit {code})\n{(out + err)[-TAIL:]}"
+        after = snapshot(cwd, tracked)
+        edited = [rel for rel in tracked if after[rel] != before[rel]]
+        if edited:
+            return False, "".join(passed) + edited_line(name, edited)
+        passed.append(f"{name} passed (exit 0)\n")
+    return True, "".join(passed) + (out + err)[-TAIL:]
 
 
 def _result(text: str, failed: bool) -> dict[str, Any]:

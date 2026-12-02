@@ -272,6 +272,88 @@ class Engine(unittest.TestCase):
         integrate.init(_plan(), self.ws, self.board, "main")
         self.assertIn("src/shared/types.txt", self.integ_files())
 
+    def _land_api(self, task_check: str, workstream_check: str) -> tuple[dict, list[str]]:
+        """Land api with its own check and a workstream check, both logging their run."""
+        log = self.tmp / "checks.log"
+        plan = _plan()
+        object.__setattr__(plan, "check", f"echo workstream >> {log} && {workstream_check}")
+        object.__setattr__(plan.tasks[0], "check", f"echo task >> {log} && {task_check}")
+        integrate.init(plan, self.ws, self.board, "main")
+        log.write_text("")
+        run_task(plan, plan.tasks[0], self.ws, self.board)
+        row = integrate.land(plan, self.ws, self.board)[0]
+        return row, log.read_text().split()
+
+    def test_a_task_check_runs_before_the_workstream_check_and_both_must_pass(self):
+        row, ran = self._land_api("true", CHECK)
+        self.assertEqual(ran, ["task", "workstream"])
+        self.assertEqual(row["state"], "landed")
+
+    def test_a_failing_task_check_fails_the_land_and_names_itself(self):
+        row, ran = self._land_api("false", CHECK)
+        self.assertEqual(ran, ["task"])
+        self.assertEqual((row["state"], row["meta"]["reason"]), ("failed", "check_failed"))
+        self.assertTrue(row["line"].startswith("task check failed after landing"), row["line"])
+        self.assertNotIn("src/api/api.txt", self.integ_files())
+
+    def test_a_failing_workstream_check_fails_the_land_though_the_task_check_passed(self):
+        row, ran = self._land_api("true", "test ! -e src/api/api.txt")
+        self.assertEqual(ran, ["task", "workstream"])
+        self.assertEqual((row["state"], row["meta"]["reason"]), ("failed", "check_failed"))
+        self.assertTrue(row["line"].startswith("workstream check failed after landing"))
+        self.assertNotIn("src/api/api.txt", self.integ_files())
+
+    def test_a_task_check_that_edits_a_tracked_file_fails_the_land_and_names_itself(self):
+        row, ran = self._land_api("echo reformatted >> README.md", CHECK)
+        self.assertEqual(ran, ["task"])
+        self.assertEqual((row["state"], row["meta"]["reason"]), ("failed", "check_failed"))
+        self.assertEqual(
+            row["line"],
+            "task check changed tracked files: README.md; "
+            "a check must leave the tree as it found it",
+        )
+        self.assertNotIn("src/api/api.txt", self.integ_files())
+        self.assertEqual((self.ws.integ_dir / "README.md").read_text(), "# repo\n")
+
+    def test_a_changed_non_ascii_path_is_named_as_it_is(self):
+        rel = "dir with space/ünï.txt"
+        (self.repo / "dir with space").mkdir()
+        (self.repo / rel).write_text("before\n")
+        git("add", "--", rel, cwd=self.repo)
+        git("commit", "-q", "-m", "non-ascii", cwd=self.repo)
+        row, _ = self._land_api(f"echo after >> '{rel}'", CHECK)
+        self.assertEqual(
+            row["line"],
+            f"task check changed tracked files: {rel}; a check must leave the tree as it found it",
+        )
+
+    def test_a_workstream_check_that_edits_a_tracked_file_at_init_is_refused_and_named(self):
+        with self.assertRaises(integrate.IntegrateError) as caught:
+            integrate.init(
+                self._plan_with_check("echo x >> README.md"), self.ws, self.board, "main"
+            )
+        self.assertEqual(
+            str(caught.exception),
+            "workstream check changed tracked files: README.md; "
+            "a check must leave the tree as it found it",
+        )
+        self.assertFalse(self.ws.integ_exists())
+
+    def test_a_check_that_writes_only_untracked_files_lands(self):
+        writes = "mkdir -p .cache && echo x > .cache/y && echo x > build.log"
+        row, ran = self._land_api(writes, CHECK)
+        self.assertEqual(ran, ["task", "workstream"])
+        self.assertEqual(row["state"], "landed", row["line"])
+
+    def test_a_task_check_with_no_workstream_check_still_lands(self):
+        plan = _plan()
+        object.__setattr__(plan, "check", None)
+        object.__setattr__(plan, "interface_files", {})
+        object.__setattr__(plan.tasks[0], "check", CHECK)
+        integrate.init(plan, self.ws, self.board, "main")
+        run_task(plan, plan.tasks[0], self.ws, self.board)
+        self.assertEqual(integrate.land(plan, self.ws, self.board)[0]["state"], "landed")
+
     def test_clean_removes_the_integ_worktree_and_branch(self):
         plan = _plan()
         integrate.go(plan, self.ws, self.board, "main")
