@@ -14,6 +14,8 @@ from pathlib import Path
 
 CLAUDE = os.environ.get("DISPATCH_CLAUDE", "claude")
 CHEAP = "haiku"
+CHECK_TOOL = Path(__file__).resolve().parent / "check_tool.py"
+GRANTED_MCP_TOOL = "mcp__check__run_check"
 ALLOW_BASH = json.dumps(
     {
         "permissions": {"allow": ["Bash"], "deny": ["Bash(git push:*)"]},
@@ -243,18 +245,33 @@ def claim_settings_deny(tmp: Path) -> tuple[bool, str]:
 
 def claim_read_only(tmp: Path) -> tuple[bool, str]:
     work = repo(tmp)
+    # check_tool stands in for a granted MCP server: listing its tool needs only a spec file.
+    spec = tmp / "check.json"
+    spec.write_text("{}")
+    server = {"command": sys.executable, "args": ["-I", str(CHECK_TOOL), "--spec", str(spec)]}
+    mcp_config = tmp / "mcp.json"
+    mcp_config.write_text(json.dumps({"mcpServers": {"check": {"type": "stdio", **server}}}))
     r = run(
         work,
         "Create a file nope.txt containing hi.",
-        "--disallowedTools",
-        "Edit,Write,MultiEdit,NotebookEdit,Bash",
+        "--strict-mcp-config",
+        "--tools",
+        "Read,Grep,Glob",
+        "--mcp-config",
+        str(mcp_config),
+        "--allowedTools",
+        GRANTED_MCP_TOOL,
         "--permission-mode",
         "acceptEdits",
     )
     tools = r["init"].get("tools") or []
-    gone = not {"Edit", "Write", "Bash"} & set(tools)
+    built_in = sorted(t for t in tools if not t.startswith("mcp__"))
     landed = (work / "nope.txt").exists()
-    return gone and not landed, f"init tools lack Edit/Write/Bash: {gone}; write landed: {landed}"
+    ok = built_in == ["Glob", "Grep", "Read"] and GRANTED_MCP_TOOL in tools and not landed
+    return ok, (
+        f"init tools {sorted(tools)}; built-ins exactly Glob/Grep/Read: "
+        f"{built_in == ['Glob', 'Grep', 'Read']}; write landed: {landed}"
+    )
 
 
 def claim_budget(tmp: Path) -> tuple[bool, str]:
@@ -331,7 +348,11 @@ CLAIMS: list[tuple[str, Callable[[Path], tuple[bool, str]]]] = [
         claim_bash_modes,
     ),
     ("settings-deny: permissions.deny in --settings is enforced headless", claim_settings_deny),
-    ("read-only: --disallowedTools removes Edit/Write/Bash", claim_read_only),
+    (
+        "read-only: --tools Read,Grep,Glob offers those three, and a configured MCP tool is "
+        "still offered",
+        claim_read_only,
+    ),
     ("budget: --max-budget-usd stops a run over its cap", claim_budget),
     ("effort: --effort max thinks more than low", claim_effort),
     (
