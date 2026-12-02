@@ -363,6 +363,7 @@ class UnattendedWorkspace(Workspace):
         scratch = self.scratch(f"wt/{task_id}")
         spec = {
             "checks": [list(c) for c in checks],
+            "tracked": _git_z("ls-files", "-z", cwd=worktree, guard=self.guard(worktree)),
             "cwd": str(worktree),
             "root": str(self.home),
             "writable": [str(worktree), str(scratch)],

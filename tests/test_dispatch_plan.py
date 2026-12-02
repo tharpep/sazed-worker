@@ -229,9 +229,10 @@ class ChecksFor(unittest.TestCase):
         self.assertEqual(found, [("task check", "ruff check .")])
         self.assertEqual(validate(plan), [])
 
-    def test_a_task_check_equal_to_the_workstream_check_runs_once(self):
+    def test_a_task_check_equal_to_the_workstream_check_runs_once_as_the_workstream_check(self):
         plan = _plan(_task("a", check="sh check.sh"), check="sh check.sh")
-        self.assertEqual(plans.checks_for(plan, plan.tasks[0], {}), [("task check", "sh check.sh")])
+        found = plans.checks_for(plan, plan.tasks[0], {})
+        self.assertEqual(found, [("workstream check", "sh check.sh")])
 
     def test_no_task_means_the_workstream_check_alone(self):
         plan = _plan(_task("a", check="ruff check ."), check="sh check.sh")

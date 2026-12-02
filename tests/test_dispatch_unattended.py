@@ -308,8 +308,8 @@ class Contained(Case):
 
 
 class CheckToolProtocol(Case):
-    SPEC = {"checks": [["workstream check", "exit 3"]], "cwd": "/", "root": "/", "writable": [],
-            "read_only": [], "timeout_s": 30, "env": {}}  # fmt: skip
+    SPEC = {"checks": [["workstream check", "exit 3"]], "tracked": [], "cwd": "/", "root": "/",
+            "writable": [], "read_only": [], "timeout_s": 30, "env": {}}  # fmt: skip
 
     def call(self, message: dict, ran=(0, "ok\n", "")) -> dict | None:
         with mock.patch.object(check_tool, "run_jailed", return_value=ran) as jailed:
@@ -382,6 +382,35 @@ class CheckToolProtocol(Case):
             (False, "task check passed (exit 0)\n"
                     "workstream check failed (exit 1)\nwould reformat x.py\n"),
         )  # fmt: skip
+
+    def run_writing(self, rel: str) -> tuple[bool, str]:
+        """run_check over a real worktree whose task check writes rel."""
+        (self.tmp / "x.py").write_text("x = 1\n")
+        spec = self.SPEC | {"checks": [["task check", "ruff check --fix ."],
+                                       ["workstream check", "sh check.sh"]],
+                            "tracked": ["x.py"], "cwd": str(self.tmp)}  # fmt: skip
+
+        def jailed(argv, *args):
+            if argv[2] == "ruff check --fix .":
+                (self.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.tmp / rel).write_text("x = 2\n")
+            return 0, "", ""
+
+        with mock.patch.object(check_tool, "run_jailed", side_effect=jailed):
+            return check_tool.run(spec)
+
+    def test_a_check_that_edits_a_tracked_file_fails_and_names_itself(self):
+        passed, text = self.run_writing("x.py")
+        self.assertEqual(
+            (passed, text),
+            (False, "task check changed tracked files: x.py; "
+                    "a check must leave the tree as it found it"),
+        )  # fmt: skip
+
+    def test_a_check_that_writes_only_untracked_files_passes(self):
+        passed, text = self.run_writing("__pycache__/x.cpython-312.pyc")
+        self.assertTrue(passed, text)
+        self.assertTrue(text.startswith("task check passed (exit 0)\nworkstream check passed"))
 
     def test_notifications_get_no_reply_and_unknown_methods_an_error(self):
         self.assertIsNone(self.call({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -692,6 +721,7 @@ class Jail(Case):
         run_dir = self.home / "runs" / "t"
         self.ws.prepare_run("t", [Check(WORKSTREAM_CHECK, "sleep 60")], 2, run_dir)
         spec = json.loads((run_dir / "check.json").read_text())
+        self.assertEqual(spec["tracked"], git("ls-files", cwd=self.repo).splitlines())
         passed, text = check_tool.run(spec | {"timeout_s": 2})
         self.assertEqual(
             (passed, text), (False, "workstream check failed: it was stopped after 2 s")

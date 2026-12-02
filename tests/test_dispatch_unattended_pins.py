@@ -164,6 +164,14 @@ class UnattendedLaunch(unittest.TestCase):
         )
         self.assertIn(READ_ONLY_RULE, argv[-1])
 
+    def test_run_check_gets_the_task_check_and_the_workstream_check_in_order(self):
+        task = Task(id="w", goal="g", done="d", owns=["src/**"], check="ruff check .")
+        self.launch(task)
+        spec = json.loads((self.home / "runs" / "w" / "check.json").read_text())
+        self.assertEqual(
+            spec["checks"], [["task check", "ruff check ."], ["workstream check", "sh check.sh"]]
+        )
+
     def test_the_claude_config_folder_is_removed_when_the_run_fails(self):
         task = Task(id="w", goal="g", done="d", owns=["src/**"])
         plan = Plan(id="p1", tasks=[task], check="sh check.sh")

@@ -60,8 +60,8 @@ def checks_for(plan: Plan, task: Task | None, config: dict[str, Any]) -> list[Ch
     formatter can't land unformatted code."""
     own = task.check if task else None
     workstream = plan.check or config.get("check")
-    found = [Check(TASK_CHECK, own)] if own else []
-    if workstream and workstream != own:
+    found = [Check(TASK_CHECK, own)] if own and own != workstream else []
+    if workstream:
         found.append(Check(WORKSTREAM_CHECK, workstream))
     return found
 

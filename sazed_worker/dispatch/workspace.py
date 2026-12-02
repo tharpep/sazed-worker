@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LAST_LINE_MAX = 200
+LEAVE_TREE = "a check must leave the tree as it found it"
 TERMINAL_ESCAPES = re.compile(
     r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\x5c)?|.)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
 )
@@ -172,6 +173,15 @@ class Workspace:
             if code != 0:
                 self._reset(before)
                 line = f"{name} failed after landing: {out[-300:]}"
+                return Landing("failed", line, reason="check_failed")
+            # A check that rewrites files (ruff --fix, a formatter) would let the next check pass
+            # on a tree that is not the commit that lands. Untracked and ignored output is fine.
+            edited = git(
+                "diff", "--name-only", "HEAD", "--", cwd=self.integ_dir, guard=integ, env=env
+            ).splitlines()
+            if edited:
+                self._reset(before)
+                line = f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
                 return Landing("failed", line, reason="check_failed")
         return Landing("landed", f"landed on {self.integ_branch}", self.tip())
 

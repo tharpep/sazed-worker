@@ -303,6 +303,24 @@ class Engine(unittest.TestCase):
         self.assertTrue(row["line"].startswith("workstream check failed after landing"))
         self.assertNotIn("src/api/api.txt", self.integ_files())
 
+    def test_a_task_check_that_edits_a_tracked_file_fails_the_land_and_names_itself(self):
+        row, ran = self._land_api("echo reformatted >> README.md", CHECK)
+        self.assertEqual(ran, ["task"])
+        self.assertEqual((row["state"], row["meta"]["reason"]), ("failed", "check_failed"))
+        self.assertEqual(
+            row["line"],
+            "task check changed tracked files: README.md; "
+            "a check must leave the tree as it found it",
+        )
+        self.assertNotIn("src/api/api.txt", self.integ_files())
+        self.assertEqual((self.ws.integ_dir / "README.md").read_text(), "# repo\n")
+
+    def test_a_check_that_writes_only_untracked_files_lands(self):
+        writes = "mkdir -p .cache && echo x > .cache/y && echo x > build.log"
+        row, ran = self._land_api(writes, CHECK)
+        self.assertEqual(ran, ["task", "workstream"])
+        self.assertEqual(row["state"], "landed", row["line"])
+
     def test_a_task_check_with_no_workstream_check_still_lands(self):
         plan = _plan()
         object.__setattr__(plan, "check", None)
