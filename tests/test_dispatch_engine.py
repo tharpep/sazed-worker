@@ -315,6 +315,30 @@ class Engine(unittest.TestCase):
         self.assertNotIn("src/api/api.txt", self.integ_files())
         self.assertEqual((self.ws.integ_dir / "README.md").read_text(), "# repo\n")
 
+    def test_a_changed_non_ascii_path_is_named_as_it_is(self):
+        rel = "dir with space/ünï.txt"
+        (self.repo / "dir with space").mkdir()
+        (self.repo / rel).write_text("before\n")
+        git("add", "--", rel, cwd=self.repo)
+        git("commit", "-q", "-m", "non-ascii", cwd=self.repo)
+        row, _ = self._land_api(f"echo after >> '{rel}'", CHECK)
+        self.assertEqual(
+            row["line"],
+            f"task check changed tracked files: {rel}; a check must leave the tree as it found it",
+        )
+
+    def test_a_workstream_check_that_edits_a_tracked_file_at_init_is_refused_and_named(self):
+        with self.assertRaises(integrate.IntegrateError) as caught:
+            integrate.init(
+                self._plan_with_check("echo x >> README.md"), self.ws, self.board, "main"
+            )
+        self.assertEqual(
+            str(caught.exception),
+            "workstream check changed tracked files: README.md; "
+            "a check must leave the tree as it found it",
+        )
+        self.assertFalse(self.ws.integ_exists())
+
     def test_a_check_that_writes_only_untracked_files_lands(self):
         writes = "mkdir -p .cache && echo x > .cache/y && echo x > build.log"
         row, ran = self._land_api(writes, CHECK)

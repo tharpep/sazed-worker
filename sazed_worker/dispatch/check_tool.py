@@ -11,7 +11,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from sazed_worker.dispatch.workspace import LEAVE_TREE  # noqa: E402
+from sazed_worker.dispatch.workspace import edited_line  # noqa: E402
 from sazed_worker.jail import run_jailed  # noqa: E402
 
 TOOL = "run_check"
@@ -72,8 +72,7 @@ def run(spec: dict[str, Any]) -> tuple[bool, str]:
         after = snapshot(cwd, tracked)
         edited = [rel for rel in tracked if after[rel] != before[rel]]
         if edited:
-            line = f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
-            return False, "".join(passed) + line
+            return False, "".join(passed) + edited_line(name, edited)
         passed.append(f"{name} passed (exit 0)\n")
     return True, "".join(passed) + (out + err)[-TAIL:]
 

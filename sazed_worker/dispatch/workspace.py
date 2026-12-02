@@ -10,6 +10,10 @@ from pathlib import Path
 
 LAST_LINE_MAX = 200
 LEAVE_TREE = "a check must leave the tree as it found it"
+
+
+def edited_line(name: str, edited: list[str]) -> str:
+    return f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
 TERMINAL_ESCAPES = re.compile(
     r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\x5c)?|.)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
 )
@@ -176,14 +180,20 @@ class Workspace:
                 return Landing("failed", line, reason="check_failed")
             # A check that rewrites files (ruff --fix, a formatter) would let the next check pass
             # on a tree that is not the commit that lands. Untracked and ignored output is fine.
-            edited = git(
-                "diff", "--name-only", "HEAD", "--", cwd=self.integ_dir, guard=integ, env=env
-            ).splitlines()
+            edited = self.tracked_changes()
             if edited:
                 self._reset(before)
-                line = f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
-                return Landing("failed", line, reason="check_failed")
+                return Landing("failed", edited_line(name, edited), reason="check_failed")
         return Landing("landed", f"landed on {self.integ_branch}", self.tip())
+
+    def tracked_changes(self) -> list[str]:
+        """Tracked paths in the integ worktree whose content differs from HEAD, unquoted."""
+        guard, env = self.guard(self.integ_dir), self.git_env()
+        out = git(
+            "-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--",
+            cwd=self.integ_dir, guard=guard, env=env,
+        )  # fmt: skip
+        return out.splitlines()
 
     def _commit_regen(self, task_id: str, before: str) -> Landing | None:
         """Commit what regen changed; a Landing only when the regen output is refused."""

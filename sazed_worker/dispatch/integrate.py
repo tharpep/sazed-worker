@@ -11,7 +11,7 @@ from sazed_worker.dispatch.board import RED, Board
 from sazed_worker.dispatch.plan import Check, Plan, Task, checks_for, resolve
 from sazed_worker.dispatch.rules import glob_match
 from sazed_worker.dispatch.run_agent import refusal, run_task, unready_deps
-from sazed_worker.dispatch.workspace import Workspace
+from sazed_worker.dispatch.workspace import Workspace, edited_line
 
 NO_TESTS_RAN = 5
 
@@ -63,6 +63,13 @@ def init(
                 if fresh:
                     ws.discard([])
                 raise IntegrateError(f"the {name} fails on the interface files: {out[-300:]}")
+            edited = [p for p in ws.tracked_changes() if p not in plan.interface_files]
+            if edited:
+                if fresh:
+                    ws.discard([])
+                else:
+                    ws._reset(ws.tip())
+                raise IntegrateError(edited_line(name, edited))
         ws.commit_all(f"Interfaces for {plan.id}", list(plan.interface_files))
     return ws.tip()
 
