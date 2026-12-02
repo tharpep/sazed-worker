@@ -11,9 +11,10 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from sazed_worker.dispatch.plan import Plan, checks_for
+from sazed_worker.dispatch.plan import Plan, PlanError, checks_for, resolve
 
 CHECKOUT = Path(__file__).resolve().parents[2]
+WEB_CAPABILITIES = ("research", "browse")
 FETCH_TIMEOUT_S = 20
 BATCH_SSH = "ssh -o BatchMode=yes"
 WINDOWS_MOUNT = "/mnt/"
@@ -60,7 +61,27 @@ def check(
         )
     warnings += behind(CHECKOUT)
     warnings += check_tools(checks(plan, config), under_wsl())
+    warnings += no_web(plan, config)
     return refusals, warnings
+
+
+def no_web(plan: Plan, config: dict[str, Any]) -> list[str]:
+    """A warning per Claude task whose capability expects the web: read-only launches get Read,
+    Grep and Glob only, and a bare WebFetch approval would fetch any URL unwatched."""
+    out = []
+    for task in plan.tasks:
+        try:
+            cfg = resolve(task, config)
+        except PlanError:
+            continue
+        capability = cfg.get("capability")
+        claude = cfg.get("engine", "claude") == "claude"
+        if claude and capability in WEB_CAPABILITIES and not cfg.get("mcp"):
+            out.append(
+                f"task {task.id} has capability {capability} on claude, which gets no web tools: "
+                "grant an MCP search or browser tool, or run it on agy"
+            )
+    return out
 
 
 def _git(checkout: Path, *args: str) -> subprocess.CompletedProcess:

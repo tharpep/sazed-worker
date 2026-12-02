@@ -45,15 +45,6 @@ EVIDENCE_TOOLS = (
 # Agent and WebFetch among them. --tools governs built-ins only; granted MCP tools still come
 # from --mcp-config and --allowedTools.
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
-WEB_TOOLS = ("WebSearch", "WebFetch")
-# A hand run's built-ins per read-only capability; a browser arrives through MCP grants. Web
-# tools are also pre-approved, since -p has no one to ask. Unattended runs stay at
-# READ_ONLY_TOOLS: no person is present to notice repo contents sent out over WebFetch.
-CAPABILITY_TOOLS = {
-    "research": (*READ_ONLY_TOOLS, *WEB_TOOLS),
-    "review": READ_ONLY_TOOLS,
-    "browse": READ_ONLY_TOOLS,
-}
 UNATTENDED_TOOLS = (*READ_ONLY_TOOLS, "Edit", "Write")
 UNATTENDED_READ_ALLOWED = ("Read(./**)", "Grep(./**)", "Glob(./**)")
 UNATTENDED_ALLOWED = (*UNATTENDED_READ_ALLOWED, "Edit(./**)", "Write(./**)")
@@ -215,8 +206,6 @@ def task_spec(
             **common,
         )
     grant = grant or mcp.Grant()
-    tools = CAPABILITY_TOOLS.get(cfg.get("capability"), READ_ONLY_TOOLS) if read_only else None
-    web = tuple(t for t in WEB_TOOLS if t in (tools or ()))
     return RunSpec(
         engine="claude",
         binary=_claude(),
@@ -224,9 +213,9 @@ def task_spec(
         settings=settings_path,
         setting_sources="project",
         budget_usd=cfg.get("budget_usd"),
-        tools=",".join(tools) if tools else None,
+        tools=",".join(READ_ONLY_TOOLS) if read_only else None,
         mcp_config=grant.config,
-        allowed_tools=(*web, *grant.allowed),
+        allowed_tools=tuple(grant.allowed),
         **common,
     )
 

@@ -310,6 +310,46 @@ class CheckTools(unittest.TestCase):
                 self.assertEqual(preflight.under_wsl(), wsl)
 
 
+class NoWeb(unittest.TestCase):
+    """A Claude task whose capability expects the web is warned about, never refused."""
+
+    def setUp(self):
+        rows = [
+            *registry.ROWS,
+            registry._row("dig", "research", "haiku", "high", 0.5, 600),
+            registry._row("look", "browse", "haiku", "high", 0.5, 600),
+            registry._row("dig_agy", "research", "gemini", "high", 0.5, 600, engine="agy"),
+            registry._row("dig_mcp", "research", "haiku", "high", 0.5, 600)
+            | {"mcp": {"context7": ["query-docs"]}},
+        ]
+        patcher = mock.patch.object(profiles, "_active", (profiles._table(rows), "sazed"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_research_and_browse_on_claude_warn_and_nothing_else_does(self):
+        tasks = [
+            Task(id=name, goal="g", done="d", profile=name)
+            for name in ("dig", "look", "dig_agy", "dig_mcp", "sweep")
+        ]
+        plan = Plan(id="p", tasks=tasks, check="true")
+        self.assertEqual(
+            preflight.no_web(plan, {}),
+            [
+                "task dig has capability research on claude, which gets no web tools: grant an "
+                "MCP search or browser tool, or run it on agy",
+                "task look has capability browse on claude, which gets no web tools: grant an "
+                "MCP search or browser tool, or run it on agy",
+            ],
+        )
+        with (
+            mock.patch.object(preflight, "behind", return_value=[]),
+            mock.patch.dict("os.environ", {"DISPATCH_SAZED_URL": "http://s"}),
+        ):
+            refusals, warnings = preflight.check(plan, {}, False, "sazed")
+        self.assertEqual(refusals, [])
+        self.assertEqual(len([w for w in warnings if "gets no web tools" in w]), 2)
+
+
 class CheckTimeout(unittest.TestCase):
     def timed_out(self, script: str) -> str:
         code, out = run_code(
