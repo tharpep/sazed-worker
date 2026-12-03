@@ -15,6 +15,7 @@ from .config import AGENT_GID, AGENT_UID, AGENT_USER, JOBS_DIR
 from .scrub import extra_secrets
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+DISPATCH_OWNER = "tharpep"
 _BASE_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 _CREDENTIAL_HELPER = (
@@ -75,8 +76,16 @@ def _run_git(
     return out
 
 
+def dispatch_repo(repo: Any) -> bool:
+    return (
+        isinstance(repo, str)
+        and bool(_REPO_RE.fullmatch(repo))
+        and repo.split("/")[0] == DISPATCH_OWNER
+    )
+
+
 def clone_url(repo: str) -> str:
-    if not _REPO_RE.fullmatch(repo):
+    if not dispatch_repo(repo):
         raise JobFailed(f"invalid repo '{repo}'")
     return f"https://github.com/{repo}.git"
 

@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import os
 import re
 import threading
@@ -37,6 +38,8 @@ TRAVERSE_ONLY = 0o711
 ROOT_ONLY = 0o600
 ERROR_MAX = 500
 PARALLEL_MAX = 4
+TIMEOUT_MIN_S = 600
+TIMEOUT_MAX_S = 14400
 PR_NUMBER = re.compile(r"/pull/(\d+)")
 
 
@@ -95,9 +98,30 @@ def approved(params: dict[str, Any]) -> Approved:
         sentence = "the job names another plan than the one it carries"
     elif not 1 <= found.parallel <= PARALLEL_MAX:
         sentence = f"parallel {found.parallel} is outside 1 to {PARALLEL_MAX}"
+    elif not TIMEOUT_MIN_S <= found.timeout_s <= TIMEOUT_MAX_S:
+        sentence = f"timeout_s {found.timeout_s} is outside {TIMEOUT_MIN_S} to {TIMEOUT_MAX_S}"
+    elif not repo.dispatch_repo(found.repo):
+        sentence = f"repo {found.repo!r} is not one of {repo.DISPATCH_OWNER}'s"
     if sentence:
         raise Stopped("refused", sentence)
+    sentence = _caps_refusal(plan, found.task_caps, found.budget_usd)
+    if sentence:
+        raise Stopped("budget", sentence)
     return found
+
+
+def _caps_refusal(plan: plans.Plan, task_caps: dict[str, float], budget_usd: float) -> str | None:
+    if not (math.isfinite(budget_usd) and budget_usd > 0):
+        return f"the budget ${budget_usd} is not above zero"
+    for task in plan.tasks:
+        if task.id not in task_caps:
+            return f"task {task.id} has no approved cap"
+    for task, cap in task_caps.items():
+        if task not in {t.id for t in plan.tasks}:
+            return f"task {task} has an approved cap but is not in the plan"
+        if not (math.isfinite(cap) and cap > 0):
+            return f"task {task}'s approved cap ${cap} is not above zero"
+    return admission.over_budget(task_caps, budget_usd)
 
 
 def over_cap(work: Approved, settings: dict[str, Any]) -> str | None:
@@ -107,12 +131,10 @@ def over_cap(work: Approved, settings: dict[str, Any]) -> str | None:
     except plans.PlanError as e:
         return str(e)
     for task, cap in resolved.items():
-        allowed = work.task_caps.get(task)
-        if allowed is None:
-            return f"task {task} has no approved cap"
+        allowed = work.task_caps[task]
         if cap > allowed:
             return f"task {task} now caps at ${cap:.2f}, over its approved ${allowed:.2f}"
-    return admission.over_budget(work.task_caps, work.budget_usd)
+    return None
 
 
 @contextlib.contextmanager

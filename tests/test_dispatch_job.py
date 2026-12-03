@@ -74,7 +74,7 @@ class JobCase(Case):
 
     def setUp(self):
         super().setUp()
-        self.source = self.tmp / "o" / "r"
+        self.source = self.tmp / "tharpep" / "r"
         self.source.parent.mkdir()
         self.repo.rename(self.source)
         self.jobs_dir = self.make_jobs_dir()
@@ -106,6 +106,7 @@ class JobCase(Case):
             mock.patch.object(repo_module, "clone_url", return_value=str(self.source)),
             mock.patch.object(dispatch_job, "BEAT_S", 0.2),
             mock.patch.object(dispatch_job, "TICK_S", 0.1),
+            mock.patch.object(dispatch_job, "TIMEOUT_MIN_S", 1),
         ):  # fmt: skip
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -137,7 +138,7 @@ class JobCase(Case):
             "clone_token": CLONE_TOKEN,
             "params": {
                 "plan_id": plan["id"], "plan": plan, "config": config,
-                "plan_hash": admission.plan_hash(plan, config), "repo": "o/r", "base": "main",
+                "plan_hash": admission.plan_hash(plan, config), "repo": "tharpep/r", "base": "main",
                 "private": True, "budget_usd": 5.0, "task_caps": {t: 2.0 for t in tasks},
                 "timeout_s": 600, "parallel": 1, "title": "The PR", "body": "Why this.",
                 "board_card": None,
@@ -229,6 +230,10 @@ class Refused(JobCase):
             (self.job(plan={"tasks": [bad_task]}), "task id '../../x'"),
             (self.job(plan={"interface_files": {"../x": ""}}), "interface file '../x'"),
             (self.job(base="--upload-pack=x"), "invalid base"),
+            (self.job(timeout_s=1e9), "timeout_s 1000000000 is outside 1 to 14400"),
+            (self.job(timeout_s=0), "timeout_s 0 is outside"),
+            (self.job(repo="someone-else/r"), "repo 'someone-else/r' is not one of tharpep's"),
+            (self.job(repo="tharpep"), "repo 'tharpep' is not one of tharpep's"),
         ):
             with self.subTest(says=says):
                 payload = self.finish(job)
@@ -237,6 +242,27 @@ class Refused(JobCase):
                 self.assertFalse((self.job_dir / "repo").exists())
                 if self.job_dir.exists():
                     self.job_dir.rmdir()
+
+    def test_a_wall_clock_cap_under_ten_minutes_is_refused(self):
+        with mock.patch.object(dispatch_job, "TIMEOUT_MIN_S", 600):
+            payload = self.finish(self.job(timeout_s=599))
+        self.assert_failed(payload, "refused", "timeout_s 599 is outside 600 to 14400")
+        self.assertEqual((self.server.seen, list(self.jobs_dir.iterdir())), ([], []))
+
+    def test_caps_and_a_budget_outside_the_approval_s_bounds_are_refused_before_anything(self):
+        for params, says in (
+            ({"task_caps": {"api": 999, "ui": 999}}, "add up to $1998.00, over the $5.00 budget"),
+            ({"task_caps": {"t": 999}, "budget_usd": 999}, "task api has no approved cap"),
+            ({"task_caps": {"api": 1, "ui": 1, "t": 1}}, "task t has an approved cap but is not"),
+            ({"task_caps": {"api": 0, "ui": 1}}, "task api's approved cap $0.0 is not above"),
+            ({"task_caps": {"api": -1, "ui": 1}}, "task api's approved cap $-1.0 is not above"),
+            ({"budget_usd": 0}, "the budget $0.0 is not above zero"),
+            ({"budget_usd": -5}, "the budget $-5.0 is not above zero"),
+        ):
+            with self.subTest(says=says):
+                self.job_id = str(uuid.uuid4())
+                self.assert_failed(self.finish(self.job(**params)), "budget", says)
+                self.assertEqual((self.server.seen, list(self.jobs_dir.iterdir())), ([], []))
 
     def test_a_job_folder_that_already_exists_is_never_reused(self):
         self.job_dir.mkdir()
@@ -318,10 +344,11 @@ class Clone(JobCase):
 
     def test_the_url_comes_from_a_valid_repo_name_only(self):
         mock.patch.stopall()
-        for bad in ("o", "o/r/x", "../r/x", "o/r\n", "https://evil/x", "-o/"):
+        for bad in ("o", "o/r/x", "../r/x", "o/r\n", "https://evil/x", "-o/", "o/r",
+                    "tharpep-x/r", "tharpep/r/x", "tharpep/r\n", "Tharpep/r"):  # fmt: skip
             with self.subTest(bad=bad), self.assertRaises(JobFailed):
                 repo_module.clone_url(bad)
-        self.assertEqual(repo_module.clone_url("o/r"), "https://github.com/o/r.git")
+        self.assertEqual(repo_module.clone_url("tharpep/r"), "https://github.com/tharpep/r.git")
 
 
 class Stops(JobCase):
@@ -436,7 +463,9 @@ class HappyPath:
         }, self.err.getvalue())  # fmt: skip
         (sent,) = self.posts("/worker/dispatch/plans/p1/export")
         self.assertEqual(sent["plan_hash"], payload["meta"]["plan_hash"])
-        self.assertEqual((sent["repo"], sent["base"], sent["title"]), ("o/r", "main", "The PR"))
+        self.assertEqual(
+            (sent["repo"], sent["base"], sent["title"]), ("tharpep/r", "main", "The PR")
+        )
         self.assertTrue(sent["body"].startswith("Why this.\n\nDispatch plan p1.\n\n- api: "))
         self.assertEqual(sorted(sent["files"]),
                          ["src/api/api.txt", "src/types.txt", "src/ui/ui.txt"])
