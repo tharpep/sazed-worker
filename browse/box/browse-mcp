@@ -1,0 +1,58 @@
+#!/bin/bash
+# SSH forced command for the browse user: one headless firefox-mcp on stdio per session.
+# Never run SSH_ORIGINAL_COMMAND: the client does not choose what runs here.
+set -u
+umask 077
+
+export PATH=/usr/local/bin:/usr/bin:/bin
+# Selenium Manager phones home (stats, driver version list) on every launch without these.
+export SE_AVOID_STATS=true SE_OFFLINE=true
+export DISABLE_NETWORK_BODY_COLLECTION=true
+
+session=$(mktemp -d /var/lib/browse/session.XXXXXX) || exit 1
+echo $$ >"$session/.owner"
+# HOME, the profile, caches and any download all live in the session's tmpfs dir, wiped at exit.
+export HOME="$session" TMPDIR="$session" XDG_CACHE_HOME="$session/cache"
+cd "$session" || exit 1
+
+ssh_parent=$PPID
+pid=
+
+cleanup() {
+	trap - EXIT HUP TERM INT
+	if [ -n "$pid" ]; then
+		kill -TERM -- "-$pid" 2>/dev/null
+		for _ in 1 2 3 4 5; do
+			kill -0 -- "-$pid" 2>/dev/null || break
+			sleep 1
+		done
+		kill -KILL -- "-$pid" 2>/dev/null
+	fi
+	rm -rf -- "$session"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# setsid makes the server its own process-group leader, so cleanup can kill the whole tree.
+# Background jobs read /dev/null unless stdin is redirected explicitly, hence <&0.
+setsid firefox-mcp \
+	--headless \
+	--tools pages snapshot input screenshot utilities \
+	--viewport 1280x800 \
+	--pref browser.download.folderList=2 \
+	--pref "browser.download.dir=$session/downloads" \
+	--pref browser.download.useDownloadDir=true \
+	--logFile "$session/firefox-mcp.log" \
+	--outputFile "$session/firefox.log" \
+	<&0 &
+pid=$!
+
+# A killed SSH client ends sshd's session process but may leave the server's stdin open,
+# so watch the parent as well as the server. A dead parent can linger as a zombie, so test for
+# being reparented rather than for the parent's /proc entry.
+while kill -0 "$pid" 2>/dev/null &&
+	[ "$(awk '/^PPid:/{print $2}' "/proc/$$/status")" = "$ssh_parent" ]; do
+	sleep 1
+done
