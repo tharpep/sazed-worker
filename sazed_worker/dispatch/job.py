@@ -76,6 +76,11 @@ def approved(params: dict[str, Any]) -> Approved:
         if digest != params["plan_hash"]:
             raise Stopped("refused", "the plan's hash is not the approved one")
         plan = plans.parse(params["plan"])
+        if not _finite(params["timeout_s"]):
+            raise Stopped("refused", f"timeout_s {params['timeout_s']!r} is not a number")
+        money = [params["budget_usd"], *params["task_caps"].values()]
+        if not all(_finite(v) for v in money):
+            raise Stopped("budget", "the budget and every cap must be finite numbers")
         found = Approved(
             plan=plan,
             plan_json=params["plan"],
@@ -110,8 +115,12 @@ def approved(params: dict[str, Any]) -> Approved:
     return found
 
 
+def _finite(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _caps_refusal(plan: plans.Plan, task_caps: dict[str, float], budget_usd: float) -> str | None:
-    if not (math.isfinite(budget_usd) and budget_usd > 0):
+    if not budget_usd > 0:
         return f"the budget ${budget_usd} is not above zero"
     for task in plan.tasks:
         if task.id not in task_caps:
@@ -119,7 +128,7 @@ def _caps_refusal(plan: plans.Plan, task_caps: dict[str, float], budget_usd: flo
     for task, cap in task_caps.items():
         if task not in {t.id for t in plan.tasks}:
             return f"task {task} has an approved cap but is not in the plan"
-        if not (math.isfinite(cap) and cap > 0):
+        if not cap > 0:
             return f"task {task}'s approved cap ${cap} is not above zero"
     return admission.over_budget(task_caps, budget_usd)
 

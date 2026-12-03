@@ -232,6 +232,9 @@ class Refused(JobCase):
             (self.job(base="--upload-pack=x"), "invalid base"),
             (self.job(timeout_s=1e9), "timeout_s 1000000000 is outside 1 to 14400"),
             (self.job(timeout_s=0), "timeout_s 0 is outside"),
+            (self.job(timeout_s=float("inf")), "timeout_s inf is not a number"),
+            (self.job(timeout_s=float("nan")), "timeout_s nan is not a number"),
+            (self.job(timeout_s=True), "timeout_s True is not a number"),
             (self.job(repo="someone-else/r"), "repo 'someone-else/r' is not one of tharpep's"),
             (self.job(repo="tharpep"), "repo 'tharpep' is not one of tharpep's"),
         ):
@@ -258,6 +261,8 @@ class Refused(JobCase):
             ({"task_caps": {"api": -1, "ui": 1}}, "task api's approved cap $-1.0 is not above"),
             ({"budget_usd": 0}, "the budget $0.0 is not above zero"),
             ({"budget_usd": -5}, "the budget $-5.0 is not above zero"),
+            ({"budget_usd": True}, "must be finite numbers"),
+            ({"task_caps": {"api": True, "ui": 1}}, "must be finite numbers"),
         ):
             with self.subTest(says=says):
                 self.job_id = str(uuid.uuid4())
