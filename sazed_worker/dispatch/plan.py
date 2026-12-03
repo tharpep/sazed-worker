@@ -52,18 +52,18 @@ class Check(NamedTuple):
 
 TASK_CHECK = "task check"
 WORKSTREAM_CHECK = "workstream check"
+CONFIG_CHECK = "config check"
 
 
 def checks_for(plan: Plan, task: Task | None, config: dict[str, Any]) -> list[Check]:
-    """What a task lands against, in run order: its own check, then the workstream's. A task's
-    check adds to the workstream's and never replaces it, so a task check that skips the
-    formatter can't land unformatted code."""
-    own = task.check if task else None
-    workstream = plan.check or config.get("check")
-    found = [Check(TASK_CHECK, own)] if own and own != workstream else []
-    if workstream:
-        found.append(Check(WORKSTREAM_CHECK, workstream))
-    return found
+    """Run order: the task's check, the plan's, then the config's; a repeat runs once, last."""
+    named = [
+        (TASK_CHECK, task.check if task else None),
+        (WORKSTREAM_CHECK, plan.check),
+        (CONFIG_CHECK, config.get("check")),
+    ]
+    found = [Check(name, command) for name, command in named if command]
+    return [c for i, c in enumerate(found) if all(c.command != d.command for d in found[i + 1 :])]
 
 
 _TASK_KEYS = {"id", "goal", "done", "owns", "depends_on", "check", "profile"}
