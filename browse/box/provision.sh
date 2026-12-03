@@ -171,6 +171,8 @@ X11Forwarding no
 PermitTunnel no
 PermitTTY no
 PermitUserRC no
+ClientAliveInterval 15
+ClientAliveCountMax 3
 
 Match User browse
 	ForceCommand /usr/local/bin/browse-mcp

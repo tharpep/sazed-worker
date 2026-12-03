@@ -17,6 +17,7 @@ Each Firefox takes up to about 1 GB of the CT's 3 GB, so two sessions at once is
 - No Tailscale. Firefox comes from packages.mozilla.org, and unattended-upgrades pulls its updates daily.
 - firefox-mcp installs from the committed lockfile with `npm ci --ignore-scripts` into `/opt/firefox-mcp`.
 - SSH: `restrict` on the key, plus `ForceCommand` for `browse` in sshd, no TTY, no forwarding, no accepted env.
+  A client that vanishes without closing is dropped after about 45 s (`ClientAliveInterval 15`, `ClientAliveCountMax 3`).
 - Nothing `browse` writes survives a session. Its home is root-owned and read-only, and cron and at allow only root.
   `user@2001.service` is masked, so `systemd --user` never runs.
 - logind kills every `browse` process when its SSH session ends (`KillUserProcesses=yes`, `KillOnlyUsers=browse`).
@@ -25,6 +26,8 @@ Each Firefox takes up to about 1 GB of the CT's 3 GB, so two sessions at once is
   It kills any process with a `browse` uid (real, effective, saved or fs) that is not in the cgroup of a live logind session.
   It ignores cmdline, comm and the `/proc` dir owner, because a process can change all three.
   It also deletes the tmpfs folders of sessions that are gone.
+  Before acting on a session it did not see at the start of the sweep, it asks logind again, so a session that opens mid-sweep survives.
+  When no session is live, it deletes everything `browse` owns in `/tmp`, `/var/tmp` and `/dev/shm`.
 - firefox-mcp has no idle timeout in this mode. In 0.11.1, `--idleTimeout` only arms when `getOptions().connectExisting === true` (`dist/index.js`, in the CallTool handler), so the flag is left off.
 
 ## Files

@@ -6,12 +6,28 @@ set -u
 
 uid=$(id -u browse)
 
-live=" "
-for id in $(loginctl show-user browse -p Sessions --value 2>/dev/null); do
-	case "$(loginctl show-session "$id" -p State --value 2>/dev/null)" in
-	active | online) live="$live$id " ;;
+live_sessions() {
+	local id
+	for id in $(loginctl show-user browse -p Sessions --value 2>/dev/null); do
+		session_live "$id" && echo "$id"
+	done
+}
+
+session_live() {
+	case "$(loginctl show-session "$1" -p State --value 2>/dev/null)" in
+	active | online) return 0 ;;
 	esac
-done
+	return 1
+}
+
+snapshot=" $(live_sessions | tr '\n' ' ') "
+
+# A session can open after the snapshot, so ask logind again before acting on an id it lacks.
+live() {
+	case "$snapshot" in *" $1 "*) return 0 ;; esac
+	session_live "$1" || return 1
+	snapshot="$snapshot$1 "
+}
 
 killed=0
 for dir in /proc/[0-9]*; do
@@ -23,7 +39,7 @@ for dir in /proc/[0-9]*; do
 	"/user.slice/user-$uid.slice/session-"*.scope)
 		id=${cg##*/session-}
 		id=${id%.scope}
-		case "$live" in *" $id "*) continue ;; esac
+		live "$id" && continue
 		;;
 	esac
 	kill -KILL "$p" 2>/dev/null && killed=$((killed + 1))
@@ -34,7 +50,13 @@ for session in /var/lib/browse/session.*; do
 	[ -d "$session" ] || continue
 	id=${session#/var/lib/browse/session.}
 	id=${id%%.*}
-	case "$live" in *" $id "*) continue ;; esac
+	live "$id" && continue
 	rm -rf -- "$session"
 	echo "removed $session"
 done
+
+# Sessions keep everything in their own folder; anything browse left in the shared temp dirs is
+# data one session could hand to the next.
+if [ -z "$(live_sessions)" ]; then
+	find /tmp /var/tmp /dev/shm -xdev -uid "$uid" -delete -print 2>/dev/null | sed 's/^/removed /'
+fi
