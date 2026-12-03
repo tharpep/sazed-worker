@@ -11,10 +11,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sazed_worker import config
+from sazed_worker.agent_process import kill_group
 from sazed_worker.config import BWRAP
 from sazed_worker.dispatch import mcp, profiles
+from sazed_worker.dispatch.halt import Halt
 from sazed_worker.dispatch.plan import Plan, Task, checks_for, resolve
-from sazed_worker.dispatch.rules import edit_reason, folded, glob_match
+from sazed_worker.dispatch.rules import edit_reason, folded, glob_match, root_may_write
 from sazed_worker.dispatch.workspace import GitError, Landing, Workspace, git
 from sazed_worker.jail import home_for, run_jailed
 
@@ -35,8 +37,6 @@ ROOT_GIT_ENV = {
 SUMMARY_MAX = 200
 PROBE_TIMEOUT_S = 30
 SHIELDED = (".git", ".claude")
-REGEN_NEVER_TOP = (".github",)
-REGEN_NEVER_ANYWHERE = (".git", ".claude", ".gitattributes", ".gitmodules")
 FARM = "node_modules"
 FROM = {"cache": "the cache", "none": "nowhere"}
 TRAVERSE_ONLY = 0o711
@@ -206,9 +206,12 @@ def _storable(root: Path, rel: str) -> bool:
     return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
 
 
-def _regen_may_write(rel: str) -> bool:
-    parts = tuple(folded(p) for p in PurePosixPath(rel).parts)
-    return parts[0] not in REGEN_NEVER_TOP and not set(parts) & set(REGEN_NEVER_ANYWHERE)
+def interface_refusal(plan: Plan, repo: Path) -> str | None:
+    """Why root cannot write an interface file: the repository holds a link in its way."""
+    for rel in plan.interface_files:
+        if not _storable(repo, rel) or (repo / rel).is_symlink():
+            return f"interface file {rel!r} is not a plain file in the repository"
+    return None
 
 
 def _commit(d: Path, guard: tuple[str, ...], paths: list[str], message: str) -> None:
@@ -229,6 +232,7 @@ class UnattendedWorkspace(Workspace):
     ):
         super().__init__(repo, plan_id, home)
         self.regen_outputs = list(regen_outputs)
+        self.halt: Halt | None = None
 
     def guard(self, d: Path) -> tuple[str, ...]:
         return (
@@ -310,10 +314,15 @@ class UnattendedWorkspace(Workspace):
             check_env(scratch),
             [cwd, scratch],
             self.shielded(cwd),
+            self._stoppable if self.halt else None,
         )
         if code is None:
             return -1, err.strip()[-1500:]
         return code, (out + err)[-1500:]
+
+    def _stoppable(self, proc: subprocess.Popen):
+        assert self.halt
+        return self.halt.over(lambda _: kill_group(proc))
 
     def _cleanup_hooks(self, task_dir: Path) -> None:
         """Nothing: agy never runs unattended, and root never follows a path the agent made."""
@@ -339,7 +348,7 @@ class UnattendedWorkspace(Workspace):
             for rel in changed
             if not (
                 _storable(d, rel)
-                and _regen_may_write(rel)
+                and root_may_write(rel)
                 and any(glob_match(rel, g) for g in self.regen_outputs)
             )
         ]
