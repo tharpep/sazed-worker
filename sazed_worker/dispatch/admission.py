@@ -7,7 +7,7 @@ from typing import Any
 
 from sazed_worker.dispatch.plan import Plan, PlanError, resolve
 from sazed_worker.dispatch.pr_export import PLAN_ID
-from sazed_worker.dispatch.rules import folded
+from sazed_worker.dispatch.rules import folded, root_may_write
 
 # pinned by test_caps_that_meet_the_budget_are_accepted_and_over_it_refused
 CAP_DECIMALS = 6
@@ -43,6 +43,8 @@ def name_refusal(plan: Plan) -> str | None:
     for rel in plan.interface_files:
         if not _inside(rel):
             return f"interface file {rel!r} is not a path inside the repository"
+        if not root_may_write(rel):
+            return f"interface file {rel!r} is a path a plan may never write"
     return None
 
 

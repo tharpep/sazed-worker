@@ -14,11 +14,23 @@ _GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 _PROTECTED = (".claude", ".git", ".agents", ".gemini")
 _RC_FILES = {".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile", ".inputrc"}
 _WILDCARDS = set("*?[{")
+ROOT_NEVER_WRITES_TOP = (".github",)
+ROOT_NEVER_WRITES_ANYWHERE = (".git", ".claude", ".gitattributes", ".gitmodules")
 
 
 def folded(name: str) -> str:
     """A path part as a case-insensitive, normalising file system (Windows, macOS) sees it."""
     return unicodedata.normalize("NFKC", name).casefold()
+
+
+def root_may_write(rel: str) -> bool:
+    """Whether root may commit this repo path for a plan: regen output or an interface file."""
+    parts = tuple(folded(p) for p in PurePosixPath(rel).parts)
+    return (
+        bool(parts)
+        and parts[0] not in ROOT_NEVER_WRITES_TOP
+        and not set(parts) & set(ROOT_NEVER_WRITES_ANYWHERE)
+    )
 
 
 def _words(segment: str) -> list[str]:

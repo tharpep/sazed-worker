@@ -16,7 +16,7 @@ from sazed_worker.config import BWRAP
 from sazed_worker.dispatch import mcp, profiles
 from sazed_worker.dispatch.halt import Halt
 from sazed_worker.dispatch.plan import Plan, Task, checks_for, resolve
-from sazed_worker.dispatch.rules import edit_reason, folded, glob_match
+from sazed_worker.dispatch.rules import edit_reason, folded, glob_match, root_may_write
 from sazed_worker.dispatch.workspace import GitError, Landing, Workspace, git
 from sazed_worker.jail import home_for, run_jailed
 
@@ -37,8 +37,6 @@ ROOT_GIT_ENV = {
 SUMMARY_MAX = 200
 PROBE_TIMEOUT_S = 30
 SHIELDED = (".git", ".claude")
-REGEN_NEVER_TOP = (".github",)
-REGEN_NEVER_ANYWHERE = (".git", ".claude", ".gitattributes", ".gitmodules")
 FARM = "node_modules"
 FROM = {"cache": "the cache", "none": "nowhere"}
 TRAVERSE_ONLY = 0o711
@@ -216,11 +214,6 @@ def interface_refusal(plan: Plan, repo: Path) -> str | None:
     return None
 
 
-def _regen_may_write(rel: str) -> bool:
-    parts = tuple(folded(p) for p in PurePosixPath(rel).parts)
-    return parts[0] not in REGEN_NEVER_TOP and not set(parts) & set(REGEN_NEVER_ANYWHERE)
-
-
 def _commit(d: Path, guard: tuple[str, ...], paths: list[str], message: str) -> None:
     env = _root_git_env()
     git("--literal-pathspecs", "add", "--", *paths, cwd=d, guard=guard, env=env)
@@ -355,7 +348,7 @@ class UnattendedWorkspace(Workspace):
             for rel in changed
             if not (
                 _storable(d, rel)
-                and _regen_may_write(rel)
+                and root_may_write(rel)
                 and any(glob_match(rel, g) for g in self.regen_outputs)
             )
         ]

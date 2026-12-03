@@ -62,6 +62,17 @@ class Names(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIn("interface file", admission.name_refusal(plan(files={bad: ""})))
 
+    def test_interface_files_never_write_where_regen_may_not(self):
+        def files(rel):
+            task = Task(id="a", goal="g", done="d")
+            return Plan(id="p1", tasks=[task], interface_files={rel: ""})
+
+        self.assertIsNone(admission.name_refusal(files("docs/github/workflows.md")))
+        for bad in (".github/workflows/x.yml", ".GitHub/workflows/x.yml", ".gitmodules",
+                    "sub/.gitmodules", ".gitattributes", "sub/.claude/settings.json"):  # fmt: skip
+            with self.subTest(bad=bad):
+                self.assertIn("may never write", admission.name_refusal(files(bad)))
+
 
 class Sazed(BaseHTTPRequestHandler):
     def do_GET(self):
