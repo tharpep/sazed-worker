@@ -142,11 +142,12 @@ def _watched(job_id: str, halt: Halt, timeout_s: int) -> Iterator[None]:
     events = JobEvents(job_id)
 
     def beat() -> None:
-        while True:
-            if events.beat(force=True):
-                halt.stop("cancelled")
-            if done.wait(BEAT_S):
-                return
+        if events.beat(force=True):
+            halt.stop("cancelled")
+
+    def beats() -> None:
+        while not done.wait(BEAT_S):
+            beat()
 
     def tick() -> None:
         while not done.wait(TICK_S):
@@ -155,7 +156,8 @@ def _watched(job_id: str, halt: Halt, timeout_s: int) -> Iterator[None]:
             if config.stop.is_set():
                 halt.stop("shutdown")
 
-    threads = [threading.Thread(target=target, daemon=True) for target in (beat, tick)]
+    beat()
+    threads = [threading.Thread(target=target, daemon=True) for target in (beats, tick)]
     for thread in threads:
         thread.start()
     try:
