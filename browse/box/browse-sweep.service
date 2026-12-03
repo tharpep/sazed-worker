@@ -1,0 +1,6 @@
+[Unit]
+Description=Kill browse-owned processes left by a dead browse-mcp session
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/browse-sweep

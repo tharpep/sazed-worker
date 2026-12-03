@@ -1,0 +1,7 @@
+{
+  "name": "browse-firefox-mcp",
+  "private": true,
+  "dependencies": {
+    "@mozilla/firefox-mcp": "0.11.1"
+  }
+}

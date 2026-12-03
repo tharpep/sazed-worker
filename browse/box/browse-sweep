@@ -1,0 +1,62 @@
+#!/bin/bash
+# Kill every process running as browse outside the cgroup of a live logind session, then drop the
+# tmpfs dirs of dead sessions. Runs as root from browse-sweep.timer.
+# Never trust cmdline, comm or the /proc dir owner here: a browse process can set all three.
+set -u
+
+uid=$(id -u browse)
+
+live_sessions() {
+	local id
+	for id in $(loginctl show-user browse -p Sessions --value 2>/dev/null); do
+		session_live "$id" && echo "$id"
+	done
+}
+
+session_live() {
+	case "$(loginctl show-session "$1" -p State --value 2>/dev/null)" in
+	active | online) return 0 ;;
+	esac
+	return 1
+}
+
+snapshot=" $(live_sessions | tr '\n' ' ') "
+
+# A session can open after the snapshot, so ask logind again before acting on an id it lacks.
+live() {
+	case "$snapshot" in *" $1 "*) return 0 ;; esac
+	session_live "$1" || return 1
+	snapshot="$snapshot$1 "
+}
+
+killed=0
+for dir in /proc/[0-9]*; do
+	p=${dir#/proc/}
+	uids=$(awk '/^Uid:/{print " "$2" "$3" "$4" "$5" "}' "$dir/status" 2>/dev/null) || continue
+	case "$uids" in *" $uid "*) ;; *) continue ;; esac
+	cg=$(cut -d: -f3- "$dir/cgroup" 2>/dev/null)
+	case "$cg" in
+	"/user.slice/user-$uid.slice/session-"*.scope)
+		id=${cg##*/session-}
+		id=${id%.scope}
+		live "$id" && continue
+		;;
+	esac
+	kill -KILL "$p" 2>/dev/null && killed=$((killed + 1))
+done
+[ "$killed" -eq 0 ] || echo "killed $killed browse process(es) outside a live session"
+
+for session in /var/lib/browse/session.*; do
+	[ -d "$session" ] || continue
+	id=${session#/var/lib/browse/session.}
+	id=${id%%.*}
+	live "$id" && continue
+	rm -rf -- "$session"
+	echo "removed $session"
+done
+
+# Sessions keep everything in their own folder; anything browse left in the shared temp dirs is
+# data one session could hand to the next.
+if [ -z "$(live_sessions)" ]; then
+	find /tmp /var/tmp /dev/shm -xdev -uid "$uid" -delete -print 2>/dev/null | sed 's/^/removed /'
+fi
