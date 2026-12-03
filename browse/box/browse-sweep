@@ -1,44 +1,40 @@
 #!/bin/bash
-# Kill every browse-owned process that no live browse-mcp session owns, then drop dead session dirs.
-# Runs as root from browse-sweep.timer.
+# Kill every process running as browse outside the cgroup of a live logind session, then drop the
+# tmpfs dirs of dead sessions. Runs as root from browse-sweep.timer.
+# Never trust cmdline, comm or the /proc dir owner here: a browse process can set all three.
 set -u
 
 uid=$(id -u browse)
 
-is_wrapper() {
-	tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q '/usr/local/bin/browse-mcp'
-}
-
-owned_by_session() {
-	local p=$1
-	while [ "$p" -gt 1 ]; do
-		is_wrapper "$p" && return 0
-		p=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null) || return 1
-		[ -n "$p" ] || return 1
-	done
-	return 1
-}
+live=" "
+for id in $(loginctl show-user browse -p Sessions --value 2>/dev/null); do
+	case "$(loginctl show-session "$id" -p State --value 2>/dev/null)" in
+	active | online) live="$live$id " ;;
+	esac
+done
 
 killed=0
 for dir in /proc/[0-9]*; do
 	p=${dir#/proc/}
-	[ "$(stat -c %u "$dir" 2>/dev/null)" = "$uid" ] || continue
-	case "$(cat "$dir/comm" 2>/dev/null)" in sshd*) continue ;; esac
-	# systemd --user and (sd-pam), started by pam_systemd at login, are logind's to manage.
-	grep -q '/user@' "$dir/cgroup" 2>/dev/null && continue
-	owned_by_session "$p" && continue
+	uids=$(awk '/^Uid:/{print " "$2" "$3" "$4" "$5" "}' "$dir/status" 2>/dev/null) || continue
+	case "$uids" in *" $uid "*) ;; *) continue ;; esac
+	cg=$(cut -d: -f3- "$dir/cgroup" 2>/dev/null)
+	case "$cg" in
+	"/user.slice/user-$uid.slice/session-"*.scope)
+		id=${cg##*/session-}
+		id=${id%.scope}
+		case "$live" in *" $id "*) continue ;; esac
+		;;
+	esac
 	kill -KILL "$p" 2>/dev/null && killed=$((killed + 1))
 done
-[ "$killed" -eq 0 ] || echo "killed $killed orphaned browse process(es)"
+[ "$killed" -eq 0 ] || echo "killed $killed browse process(es) outside a live session"
 
 for session in /var/lib/browse/session.*; do
 	[ -d "$session" ] || continue
-	owner=$(cat "$session/.owner" 2>/dev/null)
-	if [ -n "$owner" ] && is_wrapper "$owner"; then
-		continue
-	fi
-	# A session dir gets its .owner a moment after mktemp; leave brand-new ones alone.
-	[ -n "$owner" ] || [ $(($(date +%s) - $(stat -c %Y "$session"))) -ge 30 ] || continue
+	id=${session#/var/lib/browse/session.}
+	id=${id%%.*}
+	case "$live" in *" $id "*) continue ;; esac
 	rm -rf -- "$session"
 	echo "removed $session"
 done

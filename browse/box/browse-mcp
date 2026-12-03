@@ -9,8 +9,12 @@ export PATH=/usr/local/bin:/usr/bin:/bin
 export SE_AVOID_STATS=true SE_OFFLINE=true
 export DISABLE_NETWORK_BODY_COLLECTION=true
 
-session=$(mktemp -d /var/lib/browse/session.XXXXXX) || exit 1
-echo $$ >"$session/.owner"
+# browse-sweep keeps only processes inside a live logind session's scope, and finds this
+# session's dir by its id; without one, nothing would clean up after us.
+case "${XDG_SESSION_ID:-}" in
+'' | *[!a-z0-9]*) exit 1 ;;
+esac
+session=$(mktemp -d "/var/lib/browse/session.$XDG_SESSION_ID.XXXXXX") || exit 1
 # HOME, the profile, caches and any download all live in the session's tmpfs dir, wiped at exit.
 export HOME="$session" TMPDIR="$session" XDG_CACHE_HOME="$session/cache"
 cd "$session" || exit 1
@@ -44,6 +48,7 @@ setsid firefox-mcp \
 	--pref browser.download.folderList=2 \
 	--pref "browser.download.dir=$session/downloads" \
 	--pref browser.download.useDownloadDir=true \
+	--pref browser.cache.disk.enable=false \
 	--logFile "$session/firefox-mcp.log" \
 	--outputFile "$session/firefox.log" \
 	<&0 &

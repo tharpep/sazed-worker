@@ -11,7 +11,8 @@ TEMPLATE=local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst
 STORAGE=local-lvm
 MIN_FREE_GIB=15
 PUBKEY="${1:?usage: create-ct.sh <CT 110 browse_ed25519.pub>}"
-FILES="provision.sh nftables.conf browse-mcp browse-sweep browse-sweep.service browse-sweep.timer"
+FILES="provision.sh nftables.conf browse-mcp browse-sweep browse-sweep.service browse-sweep.timer
+	firefox-mcp/package.json firefox-mcp/package-lock.json"
 
 if pct config "$VMID" >/dev/null 2>&1; then
 	echo "CT $VMID already exists" >&2
@@ -24,8 +25,16 @@ if [ "$free_kib" -lt $((MIN_FREE_GIB * 1024 * 1024)) ]; then
 	exit 1
 fi
 
+# eth0's address only: a CT can also carry tailscale0 or docker addresses. This reads the CT's
+# network namespace from the host and runs nothing inside the CT.
+eth0_ipv4() {
+	local pid
+	pid=$(lxc-info -n "$1" -pH) || return 1
+	nsenter -t "$pid" -n ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -1
+}
+
 # CT 110 is on DHCP like every CT here; its lease decides the SSH from= and firewall address.
-worker_ip=$(lxc-info -n "$WORKER_VMID" -iH | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+worker_ip=$(eth0_ipv4 "$WORKER_VMID")
 [ -n "$worker_ip" ] || { echo "no IPv4 for CT $WORKER_VMID" >&2; exit 1; }
 
 pct create "$VMID" "$TEMPLATE" \
@@ -38,19 +47,18 @@ pct create "$VMID" "$TEMPLATE" \
 	--swap 512 \
 	--rootfs "$STORAGE:8" \
 	--net0 name=eth0,bridge=vmbr0,firewall=1,ip=dhcp,type=veth \
-	--nameserver "1.1.1.1 9.9.9.9" \
 	--onboot 1 \
 	--ostype ubuntu
 
 pct start "$VMID"
 for _ in $(seq 1 30); do
-	ip=$(lxc-info -n "$VMID" -iH | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+	ip=$(eth0_ipv4 "$VMID" || true)
 	[ -n "$ip" ] && break
 	sleep 2
 done
 [ -n "$ip" ] || { echo "CT $VMID got no IPv4" >&2; exit 1; }
 
-pct exec "$VMID" -- install -d -m 0700 /root/browse-box
+pct exec "$VMID" -- install -d -m 0700 /root/browse-box /root/browse-box/firefox-mcp
 for f in $FILES; do
 	pct push "$VMID" "$f" "/root/browse-box/$f"
 done

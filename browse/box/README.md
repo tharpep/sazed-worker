@@ -3,15 +3,29 @@
 CT 114 (`browse-research`) runs a logged-out, headless Firefox for the worker (plan 11, amendment A).
 The worker on CT 110 reaches it by SSH as `browse`.
 The SSH key's forced command, `browse-mcp`, starts one `@mozilla/firefox-mcp` 0.11.1 server on stdio per session.
-Each session gets an empty profile in a 768 MB tmpfs, deleted when the session ends.
+All sessions share one 768 MB tmpfs at `/var/lib/browse`.
+Each session gets its own folder there, which holds HOME, an empty profile and any download.
+The folder is deleted when the session ends.
+Firefox's disk cache is off, so one session cannot fill the tmpfs with cache.
+Each Firefox takes up to about 1 GB of the CT's 3 GB, so two sessions at once is the practical limit.
 
 - Inbound: TCP 22 from CT 110 only.
-- Outbound: DNS to 1.1.1.1, 1.0.0.1, 9.9.9.9 and 149.112.112.112, plus TCP 80/443 to public addresses.
+- Outbound: TCP 80/443 to public addresses. Only system daemons may send DNS (to 1.1.1.1, 1.0.0.1, 9.9.9.9 and 149.112.112.112) and DHCP.
+  `browse` resolves names through systemd-resolved on lo.
 - Dropped: RFC 1918, 100.64/10, 169.254/16, 127/8 off lo, and all IPv6.
 - The rules live in the CT's own nftables (`/etc/nftables.conf`). The Proxmox host firewall stays off.
 - No Tailscale. Firefox comes from packages.mozilla.org, and unattended-upgrades pulls its updates daily.
-- `browse-mcp` kills the server's process group when the server exits or the SSH session dies.
-- `browse-sweep.timer` runs every 20 s and kills any `browse` process outside a live session.
+- firefox-mcp installs from the committed lockfile with `npm ci --ignore-scripts` into `/opt/firefox-mcp`.
+- SSH: `restrict` on the key, plus `ForceCommand` for `browse` in sshd, no TTY, no forwarding, no accepted env.
+- Nothing `browse` writes survives a session. Its home is root-owned and read-only, and cron and at allow only root.
+  `user@2001.service` is masked, so `systemd --user` never runs.
+- logind kills every `browse` process when its SSH session ends (`KillUserProcesses=yes`, `KillOnlyUsers=browse`).
+- `browse-mcp` also kills the server's process group when the server exits or sshd's session process dies.
+- `browse-sweep.timer` runs every 20 s as a backstop.
+  It kills any process with a `browse` uid (real, effective, saved or fs) that is not in the cgroup of a live logind session.
+  It ignores cmdline, comm and the `/proc` dir owner, because a process can change all three.
+  It also deletes the tmpfs folders of sessions that are gone.
+- firefox-mcp has no idle timeout in this mode. In 0.11.1, `--idleTimeout` only arms when `getOptions().connectExisting === true` (`dist/index.js`, in the CallTool handler), so the flag is left off.
 
 ## Files
 
@@ -22,6 +36,7 @@ Each session gets an empty profile in a 768 MB tmpfs, deleted when the session e
 | `nftables.conf` | `/etc/nftables.conf`, with CT 110's IP filled in |
 | `browse-mcp` | `/usr/local/bin/browse-mcp`, the forced command |
 | `browse-sweep`, `browse-sweep.{service,timer}` | `/usr/local/sbin`, `/etc/systemd/system` |
+| `firefox-mcp/package.json`, `package-lock.json` | `/opt/firefox-mcp`, installed with `npm ci --ignore-scripts` |
 
 ## Rebuild
 
@@ -59,5 +74,7 @@ End to end, from CT 110 as `agent` (CT 110's own egress must allow TCP 22 to CT 
 
 Orphans: kill the SSH client with `kill -9` mid-session.
 Within 60 s, `pgrep -u browse -f 'firefox|geckodriver'` in CT 114 should print nothing.
+
+Persistence, inside CT 114: `su browse -s /bin/bash -c 'touch ~/.bashrc; crontab -l; systemctl --user status'` should fail three times.
 
 After `pct reboot 114`, check `nft list ruleset`, `sshd -T | grep -E 'password|root|allowusers'`, and `ip -6 addr` (empty).
