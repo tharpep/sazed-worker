@@ -101,7 +101,7 @@ class CliPins(unittest.TestCase):
                 self.events.clear()
                 code, _ = self.run_cli(command)
                 self.assertEqual(code, 0)
-                loads = [("profiles", (False,), {}), ("mcp", (False,), {})]
+                loads = [("profiles", (False, False), {}), ("mcp", (False,), {})]
                 loads = [] if command in QUIET else loads
                 self.assertEqual(self.events[: len(loads)], loads)
                 calls = {"run": ["run", "run"], "board": []}.get(command, [command])
@@ -126,7 +126,7 @@ class CliPins(unittest.TestCase):
                 self.assertEqual(code, 0)
                 calls = ["run", "run"] if command == "run" else [command]
                 self.assertEqual(self.names(), ["profiles", "mcp", "preflight", "seal", *calls])
-                self.assertEqual([e[1] for e in self.events[:2]], [(True,), (True,)])
+                self.assertEqual([e[1] for e in self.events[:2]], [(True, False), (True,)])
                 if command == LAUNCHES[0]:
                     self.assertFalse(self.events[2][1][-1])
                 self.assertTrue(self.events[3][1][-1])
