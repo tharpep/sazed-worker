@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEV_TOOLS = {"sazed_worker/dispatch/fake_agent.py", "sazed_worker/dispatch/probe.py"}
 SSH = """#!/bin/sh
 echo "$*" >> "$FAKE/calls"
 case "$*" in
@@ -55,7 +56,15 @@ class Deploy(unittest.TestCase):
             sent = sorted(tar.getnames())
         package = {p.relative_to(ROOT).as_posix() for p in (ROOT / "sazed_worker").rglob("*.py")}
         self.assertIn("sazed_worker/dispatch/job.py", package)
-        self.assertEqual(sent, sorted(package | {"worker.py", "sazed-worker.service"}))
+        shipped = package - DEV_TOOLS | {"worker.py", "sazed-worker.service"}
+        self.assertEqual(sent, sorted(shipped))
+
+    def test_the_fake_agent_and_the_probe_stay_behind(self):
+        self.deploy(0)
+        with tarfile.open(self.tmp / "sent.tar") as tar:
+            sent = set(tar.getnames())
+        self.assertTrue(all((ROOT / p).is_file() for p in DEV_TOOLS))
+        self.assertFalse(DEV_TOOLS & sent)
 
     def test_it_refuses_without_sazed_url_before_it_copies_anything(self):
         out = self.deploy(1)

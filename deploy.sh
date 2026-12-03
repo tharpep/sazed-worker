@@ -23,7 +23,8 @@ ssh -i "$SSH_KEY" -o BatchMode=yes "$PROXMOX" "pct exec $VMID -- grep -q '^SAZED
   || { echo "refused: SAZED_URL is not set in $ENV_FILE on CT $VMID" >&2; exit 1; }
 
 python -m compileall -q worker.py sazed_worker
-find sazed_worker -name '*.py' -not -path '*/__pycache__/*' -print0 \
+find sazed_worker -name '*.py' -not -path '*/__pycache__/*' \
+  -not -path sazed_worker/dispatch/fake_agent.py -not -path sazed_worker/dispatch/probe.py -print0 \
   | tar -cf - --null -T - worker.py sazed-worker.service \
   | ssh -i "$SSH_KEY" -o BatchMode=yes \
   "$PROXMOX" "pct exec $VMID -- sh -c 'set -e
