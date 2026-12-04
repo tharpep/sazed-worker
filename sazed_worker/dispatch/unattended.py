@@ -17,7 +17,7 @@ from sazed_worker.dispatch import mcp, profiles
 from sazed_worker.dispatch.halt import Halt
 from sazed_worker.dispatch.plan import Plan, Task, checks_for, resolve
 from sazed_worker.dispatch.rules import edit_reason, folded, glob_match, root_may_write
-from sazed_worker.dispatch.workspace import GitError, Landing, Workspace, git
+from sazed_worker.dispatch.workspace import GitError, Landing, Workspace, fresh_scratch, git
 from sazed_worker.jail import home_for, run_jailed
 
 CHECK_TOOL = Path(__file__).resolve().parent / "check_tool.py"
@@ -153,9 +153,7 @@ def _give(top: Path, skip: tuple[str, ...] = ()) -> None:
 
 def _fresh(path: Path) -> Path:
     """An empty scratch folder for the agent, whose git trusts the root-owned repository."""
-    shutil.rmtree(path, ignore_errors=True)
-    (path / "home").mkdir(parents=True)
-    (path / "home" / ".gitconfig").write_text("[safe]\n\tdirectory = *\n")
+    fresh_scratch(path)
     _give(path)
     return path
 
@@ -332,11 +330,10 @@ class UnattendedWorkspace(Workspace):
         git("reset", "-q", "--hard", "HEAD", cwd=d, guard=guard, env=env)
         git("clean", "-ffdxq", "-e", f"/{FARM}", cwd=d, guard=guard, env=env)
 
-    def land(
-        self, task_id: str, checks: Sequence[tuple[str, str]], regen: str | None, timeout_s: int
-    ):
+    def clear_integ(self) -> None:
+        """Ignored files go too: the check's caches live in scratch and the node_modules farm
+        is rebuilt for every check, so nothing a check needs lives in the tree uncommitted."""
         self._scrub(self.integ_dir)
-        return super().land(task_id, checks, regen, timeout_s)
 
     def _commit_regen(self, task_id: str, before: str) -> Landing | None:
         """Commit regen output inside regen_outputs only; anything else fails the landing."""
@@ -376,6 +373,7 @@ class UnattendedWorkspace(Workspace):
             "cwd": str(worktree),
             "root": str(self.home),
             "writable": [str(worktree), str(scratch)],
+            "scratch": str(scratch),
             "read_only": [str(p) for p in self.shielded(worktree)],
             "timeout_s": timeout_s,
             "env": check_env(scratch),

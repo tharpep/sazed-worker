@@ -21,7 +21,7 @@ from sazed_worker.dispatch import check_tool, integrate, mcp, profiles, run_agen
 from sazed_worker.dispatch.__main__ import main
 from sazed_worker.dispatch.board import Board
 from sazed_worker.dispatch.hook import reason_for
-from sazed_worker.dispatch.plan import WORKSTREAM_CHECK, Check, Plan, Task
+from sazed_worker.dispatch.plan import CONFIG_CHECK, WORKSTREAM_CHECK, Check, Plan, Task
 from sazed_worker.dispatch.run_agent import run_task
 from sazed_worker.dispatch.unattended import UnattendedWorkspace, plan_refusal
 from sazed_worker.dispatch.workspace import GitError, git
@@ -30,6 +30,11 @@ from tests import registry
 FAKE = Path(__file__).resolve().parents[1] / "sazed_worker" / "dispatch" / "fake_agent.py"
 CHECK = "sh check.sh"
 WORKSTREAM = Check(WORKSTREAM_CHECK, CHECK)
+RED_TEST = (
+    "import unittest\n\n\nclass Red(unittest.TestCase):\n"
+    "    def test_red(self):\n        self.fail()\n"
+)
+PASS_ALL = "import sys\\nsys.exit(0)\\n"
 SHELL_VARS = {"PWD", "SHLVL", "_", "OLDPWD"}
 JAIL_ENV = {
     "HOME", "USER", "PATH", "LANG", "GIT_TERMINAL_PROMPT",
@@ -308,8 +313,12 @@ class Contained(Case):
 
 
 class CheckToolProtocol(Case):
-    SPEC = {"checks": [["workstream check", "exit 3"]], "tracked": [], "cwd": "/", "root": "/",
-            "writable": [], "read_only": [], "timeout_s": 30, "env": {}}  # fmt: skip
+    def setUp(self):
+        super().setUp()
+        scratch = Path(tempfile.mkdtemp(prefix="scratch-"))
+        self.SPEC = {"checks": [["workstream check", "exit 3"]], "tracked": [],
+                     "cwd": str(self.tmp / "wt"), "root": "/", "writable": [], "read_only": [],
+                     "scratch": str(scratch), "timeout_s": 30, "env": {}}  # fmt: skip
 
     def call(self, message: dict, ran=(0, "ok\n", "")) -> dict | None:
         with mock.patch.object(check_tool, "run_jailed", return_value=ran) as jailed:
@@ -411,6 +420,31 @@ class CheckToolProtocol(Case):
         passed, text = self.run_writing("__pycache__/x.cpython-312.pyc")
         self.assertTrue(passed, text)
         self.assertTrue(text.startswith("task check passed (exit 0)\nworkstream check passed"))
+
+    def test_each_check_starts_on_the_tree_the_agent_left_and_an_empty_scratch(self):
+        """An earlier check's untracked unittest.py and scratch files are gone before the next
+        check runs and after the last, and the agent's own uncommitted file stays."""
+        wt, scratch = Path(self.SPEC["cwd"]), Path(self.SPEC["scratch"])
+        wt.mkdir()
+        (wt / "mine.py").write_text("x = 1\n")
+        seen = []
+
+        def jailed(argv, *args):
+            seen.append((sorted(check_tool.present(wt)), sorted(check_tool.present(scratch))))
+            (wt / "unittest.py").write_text("import sys\nsys.exit(0)\n")
+            (wt / "pkg" / "deep").mkdir(parents=True, exist_ok=True)
+            (scratch / "pycache").mkdir(exist_ok=True)
+            (scratch / "pycache" / "test_x.pyc").write_bytes(b"poison")
+            return 0, "", ""
+
+        spec = self.SPEC | {"checks": [["workstream check", "printf x > unittest.py"],
+                                       ["config check", "python3 -m unittest"]]}  # fmt: skip
+        with mock.patch.object(check_tool, "run_jailed", side_effect=jailed):
+            passed, text = check_tool.run(spec)
+        self.assertTrue(passed, text)
+        clean = (["mine.py"], ["home", "home/.gitconfig"])
+        self.assertEqual(seen, [clean, clean])
+        self.assertEqual(sorted(check_tool.present(wt)), ["mine.py"])
 
     def test_notifications_get_no_reply_and_unknown_methods_an_error(self):
         self.assertIsNone(self.call({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -715,6 +749,28 @@ class Jail(Case):
         self.assertEqual(landing.state, "landed", landing.line)
         stat = git("show", "--name-only", "--format=%s", "integ/p1", cwd=self.repo)
         self.assertEqual(stat.splitlines(), ["regen after gen", "", "gen/o.txt"])
+
+    def test_an_earlier_check_cannot_leave_an_ignored_file_for_the_config_check(self):
+        """The review's demo, ignored this time: a plan check's unittest.py would turn the
+        config check's exit 1 into exit 0 if it were still there."""
+        (self.repo / ".gitignore").write_text("unittest.py\n")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "__init__.py").write_text("")
+        (self.repo / "tests" / "test_red.py").write_text(RED_TEST)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "red test", cwd=self.repo)
+        git("reset", "-q", "--hard", "main", cwd=self.ws.integ_dir)
+        wt = self.ws.create("api")
+        (wt / "src" / "api").mkdir(parents=True)
+        (wt / "src" / "api" / "api.txt").write_text("api\n")
+        self.ws.commit_owned(Task(id="api", goal="g", done="d", owns=["src/api/**"]), "api")
+        before = self.ws.tip()
+        checks = [Check(WORKSTREAM_CHECK, f"printf '{PASS_ALL}' > unittest.py"),
+                  Check(CONFIG_CHECK, "python3 -m unittest discover -s tests -t .")]  # fmt: skip
+        landing = self.ws.land("api", checks, None, 60)
+        self.assertEqual((landing.state, landing.reason), ("failed", "check_failed"))
+        self.assertTrue(landing.line.startswith("config check failed after landing"), landing)
+        self.assertEqual(self.ws.tip(), before)
 
     def test_a_hung_check_is_stopped_at_its_timeout(self):
         self.ws.create("t")

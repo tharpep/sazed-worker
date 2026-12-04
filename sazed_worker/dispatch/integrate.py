@@ -54,11 +54,11 @@ def init(
     fresh = not ws.integ_exists()
     ws.open(base)
     if plan.interface_files:
-        for rel, content in plan.interface_files.items():
-            path = ws.integ_dir / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+        # Each check sees only the base and the interface files, never an earlier check's
+        # output, and the commit holds the files as written, whatever a check did to them.
         for name, command in _checks(plan, None, config):
+            ws.clear_integ()
+            _write_interfaces(plan, ws)
             code, out = ws.run_code(command, ws.integ_dir)
             if code not in (0, NO_TESTS_RAN):
                 if fresh:
@@ -71,8 +71,17 @@ def init(
                 else:
                     ws._reset(ws.tip())
                 raise IntegrateError(edited_line(name, edited))
+        ws.clear_integ()
+        _write_interfaces(plan, ws)
         ws.commit_all(f"Interfaces for {plan.id}", list(plan.interface_files))
     return ws.tip()
+
+
+def _write_interfaces(plan: Plan, ws: Workspace) -> None:
+    for rel, content in plan.interface_files.items():
+        path = ws.integ_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
 
 
 def land(

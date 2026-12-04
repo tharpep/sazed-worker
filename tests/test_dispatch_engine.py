@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,11 @@ from tests import registry
 
 FAKE = Path(__file__).resolve().parents[1] / "sazed_worker" / "dispatch" / "fake_agent.py"
 CHECK = "sh check.sh"
+RED_TEST = (
+    "import unittest\n\n\nclass Red(unittest.TestCase):\n"
+    "    def test_red(self):\n        self.fail()\n"
+)
+PASS_ALL = "import sys\\nsys.exit(0)\\n"
 
 
 def _plan(**overrides) -> Plan:
@@ -344,6 +350,40 @@ class Engine(unittest.TestCase):
         row, ran = self._land_api(writes, CHECK)
         self.assertEqual(ran, ["task", "workstream"])
         self.assertEqual(row["state"], "landed", row["line"])
+
+    def _failing_config(self) -> dict:
+        """Commit one failing test; return a config whose check runs it, exit 1."""
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "__init__.py").write_text("")
+        (self.repo / "tests" / "test_red.py").write_text(RED_TEST)
+        git("add", "tests", cwd=self.repo)
+        git("commit", "-q", "-m", "red test", cwd=self.repo)
+        return {"check": f"{shlex.quote(sys.executable)} -m unittest discover -s tests -t ."}
+
+    def test_a_plan_check_cannot_leave_an_untracked_file_that_passes_the_config_check(self):
+        """The review's demo: a plan check writes an untracked unittest.py that shadows the
+        stdlib and turns the config check's exit 1 into exit 0."""
+        config = self._failing_config()
+        plan = self._plan_with_check(f"printf '{PASS_ALL}' > unittest.py")
+        integrate.init(plan, self.ws, self.board, "main")
+        run_task(plan, plan.tasks[0], self.ws, self.board)
+        row = integrate.land(plan, self.ws, self.board, config)[0]
+        self.assertEqual((row["state"], row["meta"].get("reason")), ("failed", "check_failed"))
+        self.assertTrue(row["line"].startswith("config check failed after landing"), row["line"])
+        self.assertFalse((self.ws.integ_dir / "unittest.py").exists())
+
+    def test_an_untracked_file_the_agent_left_cannot_pass_the_config_check(self):
+        """The agent leaves unittest.py uncommitted in its worktree and in the integ worktree;
+        the config check still sees only the landed commit."""
+        config = self._failing_config()
+        plan = _plan()
+        integrate.init(plan, self.ws, self.board, "main")
+        run_task(plan, plan.tasks[0], self.ws, self.board)
+        for d in (self.ws.task_dir("api"), self.ws.integ_dir):
+            (d / "unittest.py").write_text(PASS_ALL.replace("\\n", "\n"))
+        row = integrate.land(plan, self.ws, self.board, config)[0]
+        self.assertEqual((row["state"], row["meta"].get("reason")), ("failed", "check_failed"))
+        self.assertTrue(row["line"].startswith("config check failed after landing"), row["line"])
 
     def test_a_task_check_with_no_workstream_check_still_lands(self):
         plan = _plan()
