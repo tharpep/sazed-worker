@@ -3,8 +3,9 @@
 import os
 import re
 import shutil
+import stat
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,42 @@ LEAVE_TREE = "a check must leave the tree as it found it"
 
 def edited_line(name: str, edited: list[str]) -> str:
     return f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
+
+
+def _unlock(func: Callable[[str], object], path: str, _exc: BaseException | None) -> None:
+    """Retry a removal that failed on permissions after making its parent and itself
+    writable: run_check deletes as the agent, and a check may leave read-only folders."""
+    if not os.path.lexists(path):
+        return
+    parent = os.path.dirname(path)
+    os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+    if os.path.isdir(path) and not os.path.islink(path):
+        os.chmod(path, os.stat(path).st_mode | stat.S_IRWXU)
+        shutil.rmtree(path, onexc=_unlock)
+    else:
+        func(path)
+
+
+def remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, onexc=_unlock)
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError as e:
+        _unlock(os.unlink, str(path), e)
+
+
+def fresh_scratch(path: Path) -> Path:
+    """Empty path but for a HOME whose git trusts the root-owned repository."""
+    path.mkdir(parents=True, exist_ok=True)
+    for child in path.iterdir():
+        remove_path(child)
+    (path / "home").mkdir()
+    (path / "home" / ".gitconfig").write_text("[safe]\n\tdirectory = *\n")
+    return path
+
+
 TERMINAL_ESCAPES = re.compile(
     r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\x5c)?|.)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
 )
@@ -148,6 +185,7 @@ class Workspace:
         self, task_id: str, checks: Sequence[tuple[str, str]], regen: str | None, timeout_s: int
     ) -> Landing:
         before = self.tip()
+        self.clear_integ()
         task_dir = self.task_dir(task_id)
         self._cleanup_hooks(task_dir)
         task_guard, integ, env = self.guard(task_dir), self.guard(self.integ_dir), self.git_env()
@@ -179,12 +217,26 @@ class Workspace:
                 line = f"{name} failed after landing: {out[-300:]}"
                 return Landing("failed", line, reason="check_failed")
             # A check that rewrites files (ruff --fix, a formatter) would let the next check pass
-            # on a tree that is not the commit that lands. Untracked and ignored output is fine.
+            # on a tree that is not the commit that lands. Its untracked output could do the
+            # same (an untracked unittest.py shadows the stdlib), so it is cleared before the
+            # next check runs.
             edited = self.tracked_changes()
             if edited:
                 self._reset(before)
                 return Landing("failed", edited_line(name, edited), reason="check_failed")
+            try:
+                self.clear_integ()
+            except GitError:
+                self._reset(before)
+                line = f"{name} left files dispatch could not remove; {LEAVE_TREE}"
+                return Landing("failed", line, reason="check_failed")
         return Landing("landed", f"landed on {self.integ_branch}", self.tip())
+
+    def clear_integ(self) -> None:
+        """Remove untracked files from the integ worktree, keeping ignored ones (a venv,
+        node_modules, tool caches) that a check run in the developer's own environment needs."""
+        guard, env = self.guard(self.integ_dir), self.git_env()
+        git("clean", "-ffdq", cwd=self.integ_dir, guard=guard, env=env)
 
     def tracked_changes(self) -> list[str]:
         """Tracked paths in the integ worktree whose content differs from HEAD, unquoted."""

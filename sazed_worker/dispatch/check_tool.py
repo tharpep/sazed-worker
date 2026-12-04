@@ -11,7 +11,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from sazed_worker.dispatch.workspace import edited_line  # noqa: E402
+from sazed_worker.dispatch.workspace import edited_line, fresh_scratch, remove_path  # noqa: E402
 from sazed_worker.jail import run_jailed  # noqa: E402
 
 TOOL = "run_check"
@@ -46,24 +46,47 @@ def snapshot(root: Path, tracked: list[str]) -> dict[str, bytes | None]:
     return found
 
 
+def present(root: Path) -> set[str]:
+    """Every path under root, without following links."""
+    found: set[str] = set()
+    for top, dirs, files in os.walk(root):
+        rel = Path(top).relative_to(root)
+        found.update(str(rel / name) for name in (*dirs, *files))
+    return found
+
+
+def sweep(root: Path, start: set[str]) -> None:
+    """Remove every path under root that is not in start."""
+    removed: list[str] = []
+    for rel in sorted(present(root) - start):
+        if not any(rel.startswith(f"{gone}/") for gone in removed):
+            remove_path(root / rel)
+            removed.append(rel)
+
+
 def run(spec: dict[str, Any]) -> tuple[bool, str]:
     """(passed, text for the agent) of the task's checks in order in the untrusted jail; the
-    first that fails, or that changes a tracked file, stops the run and is named."""
+    first that fails, or that changes a tracked file, stops the run and is named. Each check
+    starts on the worktree as the agent left it and an empty scratch."""
     timeout = int(spec["timeout_s"])
     cwd, tracked = Path(spec["cwd"]), list(spec["tracked"])
-    before = snapshot(cwd, tracked)
+    before, start = snapshot(cwd, tracked), present(cwd)
     passed: list[str] = []
     out = err = ""
     for name, command in spec["checks"]:
-        code, out, err = run_jailed(
-            [SHELL, "-c", command],
-            cwd,
-            Path(spec["root"]),
-            timeout,
-            dict(spec["env"]),
-            [Path(p) for p in spec["writable"]],
-            [Path(p) for p in spec["read_only"]],
-        )
+        fresh_scratch(Path(spec["scratch"]))
+        try:
+            code, out, err = run_jailed(
+                [SHELL, "-c", command],
+                cwd,
+                Path(spec["root"]),
+                timeout,
+                dict(spec["env"]),
+                [Path(p) for p in spec["writable"]],
+                [Path(p) for p in spec["read_only"]],
+            )
+        finally:
+            sweep(cwd, start)
         if code is None:
             why = f"it was stopped after {timeout} s" if err.endswith("timed out") else err.strip()
             return False, "".join(passed) + f"{name} failed: {why}"
