@@ -446,6 +446,29 @@ class CheckToolProtocol(Case):
         self.assertEqual(seen, [clean, clean])
         self.assertEqual(sorted(check_tool.present(wt)), ["mine.py"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_read_only_folders_a_check_leaves_never_stop_the_next_run_check(self):
+        """Go's module cache and chmodded fixtures leave 0555 folders in the tree and in
+        scratch; run_check still removes them and runs every later check."""
+        wt, scratch = Path(self.SPEC["cwd"]), Path(self.SPEC["scratch"])
+        wt.mkdir()
+
+        def jailed(argv, *args):
+            for top in (wt / "ro", scratch / "home" / "go" / "pkg"):
+                (top / "mod").mkdir(parents=True)
+                (top / "mod" / "f").write_text("x")
+                (top / "mod").chmod(0o555)
+                top.chmod(0o555)
+            return 0, "", ""
+
+        spec = self.SPEC | {"checks": [["workstream check", "a"], ["config check", "b"]]}
+        with mock.patch.object(check_tool, "run_jailed", side_effect=jailed) as ran:
+            for _ in range(2):
+                passed, text = check_tool.run(spec)
+                self.assertTrue(passed, text)
+        self.assertEqual(ran.call_count, 4)
+        self.assertEqual(check_tool.present(wt), set())
+
     def test_notifications_get_no_reply_and_unknown_methods_an_error(self):
         self.assertIsNone(self.call({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         reply = self.call({"jsonrpc": "2.0", "id": 6, "method": "resources/list"})

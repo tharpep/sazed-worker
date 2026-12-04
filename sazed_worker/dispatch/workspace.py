@@ -3,8 +3,9 @@
 import os
 import re
 import shutil
+import stat
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,11 +17,28 @@ def edited_line(name: str, edited: list[str]) -> str:
     return f"{name} changed tracked files: {', '.join(edited[:10])}; {LEAVE_TREE}"
 
 
+def _unlock(func: Callable[[str], object], path: str, _exc: BaseException | None) -> None:
+    """Retry a removal that failed on permissions after making its parent and itself
+    writable: run_check deletes as the agent, and a check may leave read-only folders."""
+    if not os.path.lexists(path):
+        return
+    parent = os.path.dirname(path)
+    os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+    if os.path.isdir(path) and not os.path.islink(path):
+        os.chmod(path, os.stat(path).st_mode | stat.S_IRWXU)
+        shutil.rmtree(path, onexc=_unlock)
+    else:
+        func(path)
+
+
 def remove_path(path: Path) -> None:
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
+        shutil.rmtree(path, onexc=_unlock)
+        return
+    try:
         path.unlink(missing_ok=True)
+    except PermissionError as e:
+        _unlock(os.unlink, str(path), e)
 
 
 def fresh_scratch(path: Path) -> Path:

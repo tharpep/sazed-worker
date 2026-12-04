@@ -374,9 +374,11 @@ class Engine(unittest.TestCase):
 
     def test_an_untracked_file_the_agent_left_cannot_pass_the_config_check(self):
         """The agent leaves unittest.py uncommitted in its worktree and in the integ worktree;
-        the config check still sees only the landed commit."""
+        the config check, the only check, still sees only the landed commit."""
         config = self._failing_config()
         plan = _plan()
+        object.__setattr__(plan, "check", None)
+        object.__setattr__(plan, "interface_files", {})
         integrate.init(plan, self.ws, self.board, "main")
         run_task(plan, plan.tasks[0], self.ws, self.board)
         for d in (self.ws.task_dir("api"), self.ws.integ_dir):
@@ -384,6 +386,23 @@ class Engine(unittest.TestCase):
         row = integrate.land(plan, self.ws, self.board, config)[0]
         self.assertEqual((row["state"], row["meta"].get("reason")), ("failed", "check_failed"))
         self.assertTrue(row["line"].startswith("config check failed after landing"), row["line"])
+
+    def test_an_earlier_check_at_init_cannot_pass_the_config_check(self):
+        """At init, the plan check's untracked unittest.py is cleared before the config
+        check runs on the interface files."""
+        config = self._failing_config()
+        plan = self._plan_with_check(f"printf '{PASS_ALL}' > unittest.py")
+        with self.assertRaises(integrate.IntegrateError) as caught:
+            integrate.init(plan, self.ws, self.board, "main", config)
+        self.assertTrue(str(caught.exception).startswith("the config check fails"))
+
+    def test_init_commits_the_interface_files_as_planned_whatever_a_check_wrote(self):
+        """A check that overwrites an interface file never changes what init commits."""
+        plan = self._plan_with_check("echo tampered > src/shared/types.txt")
+        integrate.init(plan, self.ws, self.board, "main")
+        self.assertEqual(
+            git("show", "integ/p1:src/shared/types.txt", cwd=self.repo), "shared"
+        )
 
     def test_a_task_check_with_no_workstream_check_still_lands(self):
         plan = _plan()
