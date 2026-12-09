@@ -1,6 +1,7 @@
 """Antigravity (`agy`): its command line and how its stream-json events are read."""
 
 import json
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,7 @@ RESUMES = True
 TOOL_POLICY = "print_mode_denial"  # pinned by test_worker_launch_pins
 READS_CONTEXT = ("AGENTS.md", "GEMINI.md")
 PERMISSION_MODES = frozenset({"default", "bypassPermissions"})
+DENIAL_MARK = "user denied permission"
 
 
 def available() -> bool:
@@ -61,32 +63,74 @@ def trim_event(event: dict[str, Any]) -> dict[str, Any] | None:
     return event
 
 
+_DENIED_TOOLS: "weakref.WeakKeyDictionary[Run, set[str]]" = weakref.WeakKeyDictionary()
+
+
+def _denied(run: "Run", tool: str, call_id: str | None) -> None:
+    """One PermissionDenied per tool per run."""
+    seen = _DENIED_TOOLS.setdefault(run, set())
+    if tool not in seen:
+        seen.add(tool)
+        run.emit(PermissionDenied(tool, call_id))
+
+
+def _tool_name(step: dict[str, Any]) -> str:
+    tool_name = str(step.get("tool_name") or "?")
+    if tool_name == "call_mcp_tool":
+        info = step.get("tool_info")
+        params = info.get("parameters") if isinstance(info, dict) else None
+        mcp_tool = params.get("ToolName") if isinstance(params, dict) else None
+        if mcp_tool:
+            tool_name = str(mcp_tool)
+    return tool_name
+
+
+def _step_error(step: dict[str, Any]) -> dict[str, Any] | None:
+    info = step.get("tool_info")
+    error = info.get("error") if isinstance(info, dict) else None
+    return error if isinstance(error, dict) else None
+
+
+def _tool_step(run: "Run", step: dict[str, Any]) -> None:
+    state = step.get("state")
+    if state not in ("DONE", "ERROR"):
+        return
+    tool_name = _tool_name(step)
+    index = step.get("step_index")
+    call_id = None if index is None else str(index)
+    error = _step_error(step)
+    if state == "ERROR" and error and DENIAL_MARK in str(error.get("message")):
+        _denied(run, tool_name, call_id)
+        return
+    failed = state == "ERROR" or step.get("error")
+    status = "failed" if failed else "completed"
+    run.emit(ToolCall(call_id, tool_name, tool_kind(tool_name), status))
+
+
+def _denied_name(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("display_name") or item.get("action") or "?")
+    return str(item)
+
+
 def handle_event(run: "Run", event: dict[str, Any]) -> None:
     if isinstance(event.get("conversation_id"), str):
         run.session_id = event["conversation_id"]
     step = event.get("step_update")
-    done_tool = isinstance(step, dict) and step.get("step_type") == "tool"
-    if done_tool and step.get("state") == "DONE":
-        tool_name = str(step.get("tool_name") or "?")
-        if tool_name == "call_mcp_tool":
-            info = step.get("tool_info")
-            params = info.get("parameters") if isinstance(info, dict) else None
-            mcp_tool = params.get("ToolName") if isinstance(params, dict) else None
-            if mcp_tool:
-                tool_name = str(mcp_tool)
-        index = step.get("step_index")
-        status = "failed" if step.get("error") else "completed"
-        call_id = None if index is None else str(index)
-        run.emit(ToolCall(call_id, tool_name, tool_kind(tool_name), status))
+    if isinstance(step, dict) and step.get("step_type") == "tool":
+        _tool_step(run, step)
     if event.get("event") == "result" and isinstance(event.get("result"), dict):
         r = event["result"]
         run.session_id = r.get("conversation_id") or run.session_id
         denied = r.get("denied_actions")
         for item in denied if isinstance(denied, list) else []:
-            run.emit(PermissionDenied(str(item), None))
+            _denied(run, _denied_name(item), None)
+        timed_out = r.get("finished_reason") == "print_timeout"
+        if timed_out:
+            run.stop("timed_out")
         run.record_result({
             "response": str(r.get("response") or "").strip(),
-            "ok": r.get("status") == "SUCCESS",
+            "ok": r.get("status") == "SUCCESS" and not denied and not timed_out,
             "error": r.get("error"),
             "usage": r.get("usage"),
             "duration_seconds": r.get("duration_seconds"),

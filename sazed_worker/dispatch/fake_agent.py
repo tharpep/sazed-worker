@@ -108,9 +108,7 @@ def main() -> None:
     )
     session = str(uuid.uuid4())
     if is_agy:
-        print(
-            json.dumps({"event": "init", "init": {"model": "gemini-3.8-flash-high"}}), flush=True
-        )
+        print(json.dumps({"event": "init", "init": {}}), flush=True)
     else:
         print(
             json.dumps({"type": "system", "subtype": "init", "session_id": session}), flush=True
