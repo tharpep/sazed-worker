@@ -1,7 +1,6 @@
 """Antigravity (`agy`): its command line and how its stream-json events are read."""
 
 import json
-import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -63,14 +62,12 @@ def trim_event(event: dict[str, Any]) -> dict[str, Any] | None:
     return event
 
 
-_DENIED_TOOLS: "weakref.WeakKeyDictionary[Run, set[str]]" = weakref.WeakKeyDictionary()
-
-
 def _denied(run: "Run", tool: str, call_id: str | None) -> None:
-    """One PermissionDenied per tool per run."""
-    seen = _DENIED_TOOLS.setdefault(run, set())
-    if tool not in seen:
-        seen.add(tool)
+    """One PermissionDenied per kind of action per run (run_command and Bash are both execute)."""
+    kind = tool_kind(tool)
+    key = tool if kind == "other" else kind
+    if key not in run.denied_actions:
+        run.denied_actions.add(key)
         run.emit(PermissionDenied(tool, call_id))
 
 
@@ -125,12 +122,13 @@ def handle_event(run: "Run", event: dict[str, Any]) -> None:
         denied = r.get("denied_actions")
         for item in denied if isinstance(denied, list) else []:
             _denied(run, _denied_name(item), None)
+        response = str(r.get("response") or "").strip()
         timed_out = r.get("finished_reason") == "print_timeout"
         if timed_out:
             run.stop("timed_out")
         run.record_result({
-            "response": str(r.get("response") or "").strip(),
-            "ok": r.get("status") == "SUCCESS" and not denied and not timed_out,
+            "response": response,
+            "ok": r.get("status") == "SUCCESS" and not timed_out and (not denied or bool(response)),
             "error": r.get("error"),
             "usage": r.get("usage"),
             "duration_seconds": r.get("duration_seconds"),

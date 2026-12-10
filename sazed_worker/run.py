@@ -57,6 +57,7 @@ class Run:
         self.deadline = 0.0
         self.tool_calls = 0
         self.tools_used: list[str] = []
+        self.denied_actions: set[str] = set()
         self.result: RunResult | None = None
         # Summed over every agent process of the job (first run, fix rounds, repair round), since
         # run_job swaps self.result between rounds and the last one alone undercounts the job.
