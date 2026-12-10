@@ -10,7 +10,7 @@ from unittest import mock
 os.environ.setdefault("SAZED_AGENT_USER", getpass.getuser())
 
 from sazed_worker.adapters import agy
-from sazed_worker.adapters.contract import PermissionDenied, ToolCall
+from sazed_worker.adapters.contract import PermissionDenied
 from sazed_worker.run import JobEvents, Run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,10 +32,6 @@ def replay(events: list[dict]) -> tuple[Run, list]:
         for event in events:
             agy.handle_event(run, event)
     return run, emitted
-
-
-def tool_of(event: ToolCall | PermissionDenied) -> str:
-    return event.name if isinstance(event, ToolCall) else event.tool
 
 
 class AgyAdapter(unittest.TestCase):
@@ -94,15 +90,17 @@ class AgyAdapter(unittest.TestCase):
 class AgyDeniedRun(unittest.TestCase):
     """Card aec35f3e, points 1 to 3, read from a run agy 1.5.27 ended on a refused command."""
 
-    def test_a_denied_tool_step_is_emitted_as_a_failure_or_denial(self):
+    def test_a_denied_tool_step_is_emitted_as_a_permission_denial_never_a_failed_call(self):
         steps = [e for e in stream("denied") if e["event"] != "result"]
         _, emitted = replay(steps)
-        about_it = [e for e in emitted if tool_of(e) == "run_command"]
-        self.assertTrue(about_it, "the ERROR step for run_command emitted nothing")
-        for event in about_it:
-            self.assertEqual(event.id, "2")
-            if isinstance(event, ToolCall):
-                self.assertEqual(event.status, "failed")
+        self.assertEqual(len(emitted), 1)
+        self.assertIsInstance(emitted[0], PermissionDenied)
+        self.assertEqual(emitted[0].tool, "run_command")
+        self.assertEqual(emitted[0].id, "2")
+
+    def test_the_whole_denied_stream_emits_exactly_one_permission_denial(self):
+        _, emitted = replay(stream("denied"))
+        self.assertEqual([type(e) for e in emitted], [PermissionDenied])
 
     def test_denied_actions_are_emitted_by_name_not_as_a_dict_repr(self):
         result = [e for e in stream("denied") if e["event"] == "result"]
@@ -116,6 +114,13 @@ class AgyDeniedRun(unittest.TestCase):
         self.assertEqual(result[0]["result"]["status"], "SUCCESS")
         run, _ = replay(result)
         self.assertFalse(run.result["ok"])
+
+    def test_a_denied_run_that_still_answered_is_ok(self):
+        event = stream("denied")[-1]
+        self.assertEqual(event["result"]["status"], "SUCCESS")
+        event["result"]["response"] = "Here is what I found without the command."
+        run, _ = replay([event])
+        self.assertTrue(run.result["ok"])
 
     def test_a_run_with_no_denied_actions_is_still_ok(self):
         run, _ = replay(stream("ok"))
