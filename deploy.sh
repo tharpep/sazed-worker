@@ -68,7 +68,10 @@ put_back() {
   exit 1
 }
 
+# Root only, or a job running as agent could hold the lock and block every deploy.
+umask 077
 exec 9> "$app.lock"
+umask 022
 flock -n 9 || { echo "refused: another deploy is running" >&2; exit 1; }
 
 rm -rf "$next"

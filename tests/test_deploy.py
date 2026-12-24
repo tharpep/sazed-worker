@@ -182,6 +182,8 @@ class Deploy(unittest.TestCase):
         self.deploy(0)
         self.assertEqual((self.app / "worker.py").read_text(), "# old\n")
         self.assertEqual(self.unit.read_text(), "# old\n")
+        calls = (self.tmp / "systemctl").read_text().splitlines()
+        self.assertEqual(calls.count("restart sazed-worker"), 2)
 
     def test_a_broken_version_never_replaces_the_last_one_that_ran(self):
         self.install("good")
@@ -192,6 +194,11 @@ class Deploy(unittest.TestCase):
         out = self.deploy(0)
         self.assertIn("previous version is back and running", out.stderr)
         self.assertEqual((self.app / "worker.py").read_text(), "# good\n")
+
+    def test_only_root_can_open_the_lock(self):
+        self.deploy(0)
+        mode = self.app.with_name("sazed-worker.lock").stat().st_mode
+        self.assertEqual(mode & 0o777, 0o600)
 
     def test_a_second_deploy_at_the_same_time_is_refused(self):
         self.install("old")
