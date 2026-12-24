@@ -458,6 +458,22 @@ class ChangedFilesMap(unittest.TestCase):
             )
         return _run(["git", "write-tree"], self.repo, env)
 
+    def test_a_file_holding_a_worker_secret_is_refused(self):
+        self.put("keep.txt", b"keep\n")
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "base", cwd=self.repo)
+        start = git("rev-parse", "HEAD", cwd=self.repo)
+        secret = "clone-token-0123456789"
+        self.put("conf/app.env", f"TOKEN={secret}\n".encode())
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "leak", cwd=self.repo)
+        with mock.patch("sazed_worker.scrub.extra_secrets", {secret}):
+            with self.assertRaises(pr_export.ExportRefused) as caught:
+                pr_export.changed_files(self.repo, start, "HEAD")
+        self.assertEqual(caught.exception.reason, "refused")
+        self.assertIn("conf/app.env", str(caught.exception))
+        self.assertNotIn(secret, str(caught.exception))
+
     def test_applying_the_map_to_base_sha_reproduces_integs_tree(self):
         """An added, a modified and a deleted file, an executable bit set and one cleared on
         unchanged content, a new executable, a deleted executable, a new symlink, a binary file
