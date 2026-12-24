@@ -87,6 +87,10 @@ The job routes are authenticated with `X-Worker-Key`:
 
 It copies `worker.py`, the `sazed_worker` package and the unit to CT 110 over SSH through the Proxmox host, then restarts the service. There's deliberately no GitHub runner on CT 110.
 
+- **A bad version is undone:** the new version must stay up for 15 s. If it doesn't, the script prints its log, puts the previous version back, restarts it and exits with an error.
+- **A copy that breaks off** changes nothing: the files are unpacked beside the running version first.
+- The last version that ran before the current one stays in `/opt/sazed-worker.previous`.
+
 No address is tracked in this repo:
 - `PROXMOX_SSH` (`user@host` of the Proxmox host) comes from the environment or an untracked `.deploy.env` beside the scripts. `deploy.sh` and `install-tools.sh` both read it.
 - `SAZED_URL` lives in `/etc/sazed-eco/sazed-worker.env` on CT 110, next to the worker key. The worker exits at startup without it, and `deploy.sh` refuses to deploy until it is there.
