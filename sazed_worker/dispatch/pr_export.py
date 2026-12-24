@@ -11,6 +11,7 @@ from sazed_worker.dispatch.board import Board
 from sazed_worker.dispatch.mirror import repo_name
 from sazed_worker.dispatch.plan import Plan
 from sazed_worker.dispatch.workspace import GitError, Workspace, git
+from sazed_worker.scrub import holds_secret
 
 HEAD_PREFIX = "sazed/plan-"
 PLAN_ID_MAX = 75
@@ -129,7 +130,10 @@ def changed_files(
         if new_mode == ABSENT:
             files[path] = None
             continue
-        files[path] = base64.b64encode(_git_bytes(repo, "cat-file", "blob", blob)).decode()
+        data = _git_bytes(repo, "cat-file", "blob", blob)
+        if holds_secret(data):
+            raise ExportRefused("refused", f"{path} holds one of the worker's own secrets")
+        files[path] = base64.b64encode(data).decode()
         if new_mode != (PLAIN if old_mode == ABSENT else old_mode):
             modes[path] = new_mode
     total = sum(len(c or "") for c in files.values())

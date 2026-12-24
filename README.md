@@ -33,7 +33,7 @@ It runs one job at a time and uses only the Python standard library.
 - **Users:** `worker.py` runs as root under systemd (`sazed-worker.service`), but only so it can start every agent, and every git command, as the unprivileged `agent` user. The CLIs and their logins live in `/home/agent`.
 - **Why a separate user:** an agent can't read the worker's `/proc/<pid>/environ` (worker key, Claude token) or the root-only `/etc/sazed-eco/sazed-worker.env`. A same-user agent could, as a Claude Code review of this repo pointed out.
 - **Agent environment:** minimal. Claude Code gets only its own token.
-- **Scrubbing:** known secret values are removed from everything posted to Sazed.
+- **Scrubbing:** known secret values are removed from the text posted to Sazed. A job whose changed files hold one fails, and none of its files are sent.
 - **Review profile:** `--tools=Read,Grep,Glob` only (no Bash: even git diff can write files with `--output=`).
   - **PR checks** (`pr_checks.py`, My-AI plans/14): a fresh review of a PR first gets the same checks and tests a change job gets, with the PR's merge base as "before" and its head as "after", both as throwaway copies. What the PR introduced goes at the top of the reviewer's prompt, and the job records one `meta.check_result`. Measured on CT 110: about 17 s for ruff and pytest on sazed, 56 s for `bash -n`, `go vet` and `go test` on kelsier. A follow-up that resumes the review skips them.
   - It refuses reads of the agent's own logins and `/proc`.

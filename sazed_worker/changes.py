@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from .agent_process import JobFailed
+from .scrub import holds_secret
 
 _MAX_CHANGED_FILES = 200
 # Never part of a PR: git internals, and caches a test or check run can leave in the working copy.
@@ -35,6 +36,8 @@ def changed_files(repo_dir: Path, work: Path) -> dict[str, str | None]:
         data = after[rel].read_bytes()
         if rel in before and before[rel].read_bytes() == data:
             continue
+        if holds_secret(data):
+            raise JobFailed(f"{rel} holds one of the worker's own secrets; no changes were sent")
         total += len(data)
         changes[rel] = base64.b64encode(data).decode()
     if len(changes) > _MAX_CHANGED_FILES or total > _MAX_CHANGED_BYTES:
