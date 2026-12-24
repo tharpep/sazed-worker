@@ -1,7 +1,5 @@
-"""Pins how a worker job starts its agent: argv, environment, user and cwd per job kind (S2-7).
-
-Written against the launch code before seam 2 and kept unchanged after it.
-"""
+"""Pins how a worker job starts its agent (argv, environment, user and cwd per job kind, S2-7),
+and that a job whose files hold a known secret fails."""
 
 import base64
 import json
