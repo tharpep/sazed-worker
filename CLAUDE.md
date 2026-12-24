@@ -17,13 +17,13 @@ New or changed logic comes with tests. CI runs both commands on every pull reque
 - **A job's agent runs as the unprivileged `agent` user**, so it can't read the worker's key or env file. A Claude agent is given the Claude token; git, checks and tests never are.
 - **A job's dependency installs, checks and tests run in the jail** (`sazed_worker/jail.py`), because they execute code from the repo or from the agent. A dispatch plan run by hand has no jail: it runs them directly on your machine.
 - **A job never pushes.** Its changed files go to Sazed, and the gateway's GitHub App opens the pull request.
-- **The worker's calls to Sazed go through `sazed_api.post`**, which removes known secret values from the JSON text. It can't see inside base64 file contents.
+- **The worker's POSTs to Sazed go through `sazed_api.post`**, which removes known secret values from the JSON text. It can't see inside base64 file contents.
 
 Ask Pryce before loosening any of these, or changing the systemd unit, `deploy.sh`, a firewall file (`nftables.conf`, `browse/box/nftables.conf`) or CI.
 
 ## Deploy
 
-A merge changes nothing on the container. `./deploy.sh` ships `worker.py`, the `sazed_worker` package and the systemd unit, then restarts the worker, which stops a job that is running. Run it only when Pryce says to. Changes to `nftables.conf`, `install-tools.sh` and `browse/` don't go out with it.
+A merge changes nothing on the container. `./deploy.sh` ships `worker.py`, the package's `.py` files (not `fake_agent.py` or `probe.py`) and the systemd unit, then restarts the worker, which stops a job that is running. Run it only when Pryce says to. Changes to `nftables.conf`, `install-tools.sh` and `browse/` don't go out with it.
 
 This repo is public: keep addresses, host names and keys out of code, docs, commits and pull requests.
 
