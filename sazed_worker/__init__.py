@@ -9,7 +9,8 @@ only enforces the hard limits it's handed (timeout, tool-call cap, which tools e
 Isolation: this process runs as root only so it can start agents as the unprivileged `agent`
 user. Agents therefore can't read this process's environment (/proc/<pid>/environ holds the
 worker key and the Claude token) or /etc/sazed-eco. Each agent gets a minimal environment; Claude
-Code gets only its own token. Known secret values are scrubbed from everything sent to Sazed.
+Code gets only its own token. Known secret values are scrubbed from the text sent to Sazed,
+and a job whose changed files hold one fails.
 
 Standard library only, so the container needs nothing beyond python3 and git.
 

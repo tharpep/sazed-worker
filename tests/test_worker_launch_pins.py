@@ -3,6 +3,7 @@
 Written against the launch code before seam 2 and kept unchanged after it.
 """
 
+import base64
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from sazed_worker import config, jobs
+from sazed_worker import config, jobs, repo, scrub
 from sazed_worker.agent_process import JobFailed
 from sazed_worker.checks import checks_prompt
 from sazed_worker.report import repair_prompt, report_problem
@@ -208,6 +209,47 @@ class WorkerLaunch(unittest.TestCase):
         )
         for _, kwargs in fake.calls:
             self.assertEqual(kwargs, self.popen_kwargs(self.work, base_env(**CLAUDE_ENV)))
+
+    def leak(self) -> None:
+        """Every collection of changes finds a file holding the clone token."""
+        token = "clone-token-0123456789"
+        leaked = {"a.py": base64.b64encode(token.encode()).decode()}
+        patches = (
+            mock.patch.object(scrub, "extra_secrets", {token}),
+            mock.patch.object(jobs, "changed_files", return_value=leaked),
+        )
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_finished_change_job_with_a_secret_in_a_file_fails(self):
+        self.leak()
+        job = self.job(agent="claude", profile="change", prompt="Change it.")
+        with self.assertRaisesRegex(JobFailed, "a.py holds"):
+            self.run_job(job, FakePopen([CLAUDE_RESULT]))
+
+    def test_a_paused_change_job_with_a_secret_in_a_file_fails_and_does_not_pause(self):
+        self.leak()
+        job = self.job(agent="claude", profile="change", prompt="Change it.")
+        for stop in jobs.PAUSING_STOPS:
+            def stopped(run, spec, reason=stop):
+                run.stop_reason = reason
+                return 1
+
+            with self.subTest(stop), mock.patch.object(jobs.Run, "run", stopped):
+                with self.assertRaisesRegex(JobFailed, "a.py holds"):
+                    self.run_job(job, FakePopen([]))
+
+    def test_a_resumed_job_s_clone_token_is_known(self):
+        parent = str(uuid.uuid4())
+        (self.tmp / parent / "repo").mkdir(parents=True)
+        job = self.job(profile="review", resume_session_id="s1", parent_id=parent,
+                       clone_token="clone-token-0123456789")
+        with mock.patch.object(repo, "JOBS_DIR", self.tmp, create=True), mock.patch.object(
+            repo, "extra_secrets", set()
+        ) as known:
+            repo.prepare_repo(job, self.ws)
+        self.assertIn("clone-token-0123456789", known)
 
     def test_agy_research_runs_in_the_workspace_with_effort_and_timeout(self):
         job = self.job(agent="agy", kind="research", model="gemini-3.8-pro",

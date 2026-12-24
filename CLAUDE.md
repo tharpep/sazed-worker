@@ -17,7 +17,7 @@ New or changed logic comes with tests. CI runs both commands on every pull reque
 - **A job's agent runs as the unprivileged `agent` user**, so it can't read the worker's key or env file. A Claude agent is given the Claude token; git, checks and tests never are.
 - **A job's dependency installs, checks and tests run in the jail** (`sazed_worker/jail.py`), because they execute code from the repo or from the agent. A dispatch plan run by hand has no jail: it runs them directly on your machine.
 - **A job never pushes.** Its changed files go to Sazed, and the gateway's GitHub App opens the pull request.
-- **The worker's POSTs to Sazed go through `sazed_api.post`**, which removes known secret values from the JSON text. Changed files travel as base64, so `holds_secret` checks each one first and the job fails if one holds a known secret.
+- **The worker's POSTs to Sazed go through `sazed_api.post`**, which removes known secret values from the JSON text. Changed files travel as base64, so `without_secrets` checks each one first, and a job whose files hold a known secret fails instead of finishing or pausing.
 
 Ask Pryce before loosening any of these, or changing the systemd unit, `deploy.sh`, a firewall file (`nftables.conf`, `browse/box/nftables.conf`) or CI.
 

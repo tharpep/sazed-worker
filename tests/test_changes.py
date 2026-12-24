@@ -8,7 +8,7 @@ from unittest import mock
 
 from sazed_worker import scrub
 from sazed_worker.agent_process import JobFailed
-from sazed_worker.changes import changed_files
+from sazed_worker.changes import changed_files, without_secrets
 
 SECRETS = {"WORKER_KEY": "worker-key-0123456789", "CLAUDE_TOKEN": "claude-token-0123456789"}
 CLONE_TOKEN = "clone-token-0123456789"
@@ -33,20 +33,20 @@ class ChangedFiles(unittest.TestCase):
             with self.subTest(secret):
                 (self.after / "notes.bin").write_bytes(b"\xff\x00key=" + secret.encode() + b"\n")
                 with self.assertRaises(JobFailed) as caught:
-                    changed_files(self.before, self.after)
+                    without_secrets(changed_files(self.before, self.after))
                 self.assertIn("notes.bin", str(caught.exception))
                 self.assertNotIn(secret, str(caught.exception))
 
     def test_a_file_the_job_did_not_change_is_not_checked(self):
         for root in (self.before, self.after):
             (root / "old.txt").write_text(CLONE_TOKEN)
-        self.assertEqual(changed_files(self.before, self.after), {})
+        self.assertEqual(without_secrets(changed_files(self.before, self.after)), {})
 
     def test_other_changes_still_go_out(self):
         (self.before / "gone.txt").write_text("x")
         (self.after / "new.txt").write_text("hello\n")
         self.assertEqual(
-            changed_files(self.before, self.after),
+            without_secrets(changed_files(self.before, self.after)),
             {"gone.txt": None, "new.txt": base64.b64encode(b"hello\n").decode()},
         )
 
@@ -55,4 +55,5 @@ class ChangedFiles(unittest.TestCase):
         with mock.patch.object(scrub, "WORKER_KEY", ""), mock.patch.object(
             scrub, "CLAUDE_TOKEN", "short"
         ):
-            self.assertEqual(list(changed_files(self.before, self.after)), ["new.txt"])
+            changes = without_secrets(changed_files(self.before, self.after))
+        self.assertEqual(list(changes), ["new.txt"])

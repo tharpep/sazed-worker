@@ -7,7 +7,7 @@ from typing import Any
 
 from .adapters import agy, claude
 from .agent_process import JobFailed
-from .changes import changed_files
+from .changes import changed_files, without_secrets
 from .check_result import check_result
 from .checks import Checks, checks_prompt
 from .config import JOBS_DIR, log
@@ -172,7 +172,7 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
     base = {"agent_session_id": run.session_id, "meta": meta}
     partial = {"result": response or None}
     if job.get("profile") == "change" and run.stop_reason in PAUSING_STOPS:
-        base["changes"] = changes
+        base["changes"] = without_secrets(changes)
         meta["changed_files"] = sorted(changes)
     if run.stop_reason in ("cancelled", "shutdown"):
         return base | {"status": "failed", "error": run.stop_reason}
@@ -192,7 +192,7 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
     if result.get("ok") and response:
         out = base | {"status": "succeeded", "result": response}
         if job.get("profile") == "change":
-            out["changes"] = changes
+            out["changes"] = without_secrets(changes)
             meta["changed_files"] = sorted(changes)
         return out
     error = (

@@ -145,6 +145,9 @@ def prepare_repo(job: dict[str, Any], workspace: Path) -> tuple[Path, Path, str 
     """(checkout, agent cwd, session to resume). Change jobs get a working copy as cwd."""
     change = job["profile"] == "change"
     resume = job.get("resume_session_id")
+    token = job.get("clone_token") or None
+    if token:
+        extra_secrets.add(token)
     if resume and job.get("parent_id"):
         parent_ws = JOBS_DIR / str(uuid.UUID(str(job["parent_id"])))
         parent_repo = parent_ws / "repo"
@@ -159,9 +162,6 @@ def prepare_repo(job: dict[str, Any], workspace: Path) -> tuple[Path, Path, str 
     shutil.rmtree(tmp, ignore_errors=True)
     # Public repos clone anonymously; private ones with a read-only token Sazed got from the
     # gateway's GitHub App for this job.
-    token = job.get("clone_token") or None
-    if token:
-        extra_secrets.add(token)
     params = job.get("params") or {}
     pr_number = params.get("pr_number")
     branch = params.get("branch")

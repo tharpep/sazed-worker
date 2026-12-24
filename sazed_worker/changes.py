@@ -36,10 +36,16 @@ def changed_files(repo_dir: Path, work: Path) -> dict[str, str | None]:
         data = after[rel].read_bytes()
         if rel in before and before[rel].read_bytes() == data:
             continue
-        if holds_secret(data):
-            raise JobFailed(f"{rel} holds one of the worker's own secrets; no changes were sent")
         total += len(data)
         changes[rel] = base64.b64encode(data).decode()
     if len(changes) > _MAX_CHANGED_FILES or total > _MAX_CHANGED_BYTES:
         raise JobFailed(f"too many changes for one PR ({len(changes)} files, {total} bytes)")
+    return changes
+
+
+def without_secrets(changes: dict[str, str | None]) -> dict[str, str | None]:
+    """The same changes, or JobFailed when a file holds a known secret."""
+    for rel, content in changes.items():
+        if content and holds_secret(base64.b64decode(content)):
+            raise JobFailed(f"{rel} holds one of the worker's own secrets; no changes were sent")
     return changes
