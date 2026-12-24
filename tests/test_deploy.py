@@ -3,6 +3,7 @@
 ssh, pct, systemctl and sleep are stand-ins; the remote script runs for real on temporary paths.
 """
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ esac
 PCT = """#!/bin/sh
 shift 3
 exec "$@"
+"""
+SLEEP = """#!/bin/sh
+echo "sleep $1" >> "$FAKE/systemctl"
 """
 # A worker or unit that says BROKEN never stays up; `fail_after` lets it answer that often first.
 SYSTEMCTL = """#!/bin/sh
@@ -53,6 +57,7 @@ class Deploy(unittest.TestCase):
         script = self.tree / "deploy.sh"
         self.app = self.tmp / "opt" / "sazed-worker"
         self.unit = self.tmp / "units" / "sazed-worker.service"
+        self.previous = self.app.with_name("sazed-worker.previous")
         self.app.parent.mkdir()
         self.unit.parent.mkdir()
         text = script.read_text()
@@ -69,7 +74,7 @@ class Deploy(unittest.TestCase):
         nothing = "#!/bin/sh\nexit 0\n"
         for name, text in (
             ("ssh", SSH), ("pct", PCT), ("systemctl", SYSTEMCTL),
-            ("python", nothing), ("sleep", nothing), ("journalctl", "#!/bin/sh\necho the log\n"),
+            ("python", nothing), ("sleep", SLEEP), ("journalctl", "#!/bin/sh\necho the log\n"),
         ):  # fmt: skip
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
@@ -142,12 +147,19 @@ class Deploy(unittest.TestCase):
         self.assertTrue((self.app / "sazed_worker" / "main.py").is_file())
         self.assertIn("ExecStart=", self.unit.read_text())
         self.assertTrue((self.app / "kept.txt").exists())
-        self.assertEqual((self.tmp / "systemctl").read_text().count("restart sazed-worker"), 1)
+        calls = (self.tmp / "systemctl").read_text().splitlines()
+        self.assertEqual(calls.count("restart sazed-worker"), 1)
+        checks = calls[calls.index("restart sazed-worker") + 1 :]
+        self.assertEqual(checks, ["sleep 3", "is-active --quiet sazed-worker"] * 5)
+        self.assertEqual((self.previous / "worker.py").read_text(), "# old\n")
+        self.assertEqual((self.previous / "sazed-worker.service").read_text(), "# old\n")
+        self.assertTrue((self.previous / "sazed_worker" / "gone.py").is_file())
 
     def test_a_log_that_cannot_be_read_does_not_undo_a_good_deploy(self):
         self.install("old")
         (self.bin / "journalctl").write_text("#!/bin/sh\nexit 1\n")
-        self.deploy(0)
+        out = self.deploy(0)
+        self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual((self.app / "worker.py").read_text(), (ROOT / "worker.py").read_text())
 
     def test_a_worker_that_does_not_start_puts_the_old_version_back(self):
@@ -160,6 +172,35 @@ class Deploy(unittest.TestCase):
         (self.tree / "worker.py").write_text("# BROKEN\n")
         (self.tmp / "fail_after").write_text("2")
         self.assert_old_version_runs(self.deploy(0))
+
+    def test_a_dropped_connection_still_puts_the_old_version_back(self):
+        self.install("old")
+        (self.tree / "worker.py").write_text("# BROKEN\n")
+        ssh = self.bin / "ssh"
+        run = 'sh -c "$remote" < "$FAKE/sent.tar"'
+        ssh.write_text(ssh.read_text().replace(run, run + " 2>&1 | :"))
+        self.deploy(0)
+        self.assertEqual((self.app / "worker.py").read_text(), "# old\n")
+        self.assertEqual(self.unit.read_text(), "# old\n")
+
+    def test_a_broken_version_never_replaces_the_last_one_that_ran(self):
+        self.install("good")
+        self.app.rename(self.previous)
+        self.unit.rename(self.previous / self.unit.name)
+        self.install("BROKEN")
+        (self.tree / "worker.py").write_text("# BROKEN\n")
+        out = self.deploy(0)
+        self.assertIn("previous version is back and running", out.stderr)
+        self.assertEqual((self.app / "worker.py").read_text(), "# good\n")
+
+    def test_a_second_deploy_at_the_same_time_is_refused(self):
+        self.install("old")
+        with open(self.app.with_name("sazed-worker.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            out = self.deploy(0)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("another deploy is running", out.stderr)
+        self.assertEqual((self.app / "worker.py").read_text(), "# old\n")
 
     def test_a_unit_systemd_refuses_puts_the_old_version_back(self):
         self.install("old")

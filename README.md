@@ -89,7 +89,7 @@ It copies `worker.py`, the `sazed_worker` package and the unit to CT 110 over SS
 
 - **A bad version is undone:** the new version must stay up for 15 s. If it doesn't, the script prints its log, puts the previous version back, restarts it and exits with an error.
 - **A copy that breaks off** changes nothing: the files are unpacked beside the running version first.
-- The version a deploy replaced stays in `/opt/sazed-worker.previous`.
+- The last version that ran stays in `/opt/sazed-worker.previous`.
 
 No address is tracked in this repo:
 - `PROXMOX_SSH` (`user@host` of the Proxmox host) comes from the environment or an untracked `.deploy.env` beside the scripts. `deploy.sh` and `install-tools.sh` both read it.

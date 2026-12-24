@@ -68,6 +68,9 @@ put_back() {
   exit 1
 }
 
+exec 9> "$app.lock"
+flock -n 9 || { echo "refused: another deploy is running" >&2; exit 1; }
+
 rm -rf "$next"
 mkdir -p "$app" "$next"
 tar --no-same-owner -xf - -C "$next"
@@ -76,12 +79,17 @@ chmod 644 "$next/worker.py"
 find "$next/sazed_worker" -type d -exec chmod 755 {} +
 find "$next/sazed_worker" -type f -exec chmod 644 {} +
 
-rm -rf "$previous"
-mkdir "$previous"
-for part in "$app/worker.py" "$app/sazed_worker" "$units/$unit"; do
-  if [ -e "$part" ]; then cp -a "$part" "$previous/"; fi
-done
+# A version that is down must not replace the last one that ran.
+if systemctl is-active --quiet sazed-worker || [ ! -e "$previous/worker.py" ]; then
+  rm -rf "$previous"
+  mkdir "$previous"
+  for part in "$app/worker.py" "$app/sazed_worker" "$units/$unit"; do
+    if [ -e "$part" ]; then cp -a "$part" "$previous/"; fi
+  done
+fi
 
+# Without this, a dropped connection kills put_back at its first echo.
+trap "" PIPE
 trap put_back EXIT
 rm -rf "$app/sazed_worker"
 mv "$next/sazed_worker" "$app/sazed_worker"
@@ -94,7 +102,7 @@ systemctl restart sazed-worker
 stays_up
 trap - EXIT
 echo "sazed-worker is running"
-journalctl -u sazed-worker -n 5 --no-pager
+journalctl -u sazed-worker -n 5 --no-pager || true
 EOS
 )
 
